@@ -1,5 +1,3 @@
-USE brown_pos_db;
-
 INSERT INTO roles (name) VALUES ('ADMIN')
 ON DUPLICATE KEY UPDATE name = VALUES(name);
 
