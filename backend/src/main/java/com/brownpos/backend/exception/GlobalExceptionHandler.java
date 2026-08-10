@@ -80,12 +80,23 @@ public class GlobalExceptionHandler {
             Exception ex,
             HttpServletRequest request) {
 
+        Throwable rootCause = ex;
+
+        while (rootCause.getCause() != null) {
+            rootCause = rootCause.getCause();
+        }
+
         log.error(
-                "Unexpected error while processing request: {} {}",
+                "BROWNPOS_ERROR method={} path={} exception={} message={} rootException={} rootMessage={}",
                 request.getMethod(),
                 request.getRequestURI(),
-                ex
+                ex.getClass().getName(),
+                ex.getMessage(),
+                rootCause.getClass().getName(),
+                rootCause.getMessage()
         );
+
+        log.error("BROWNPOS_STACK_TRACE", ex);
 
         return buildResponse(
                 HttpStatus.INTERNAL_SERVER_ERROR,
@@ -93,7 +104,6 @@ public class GlobalExceptionHandler {
                 request.getRequestURI()
         );
     }
-
     private ResponseEntity<ErrorResponse> buildResponse(HttpStatus status, String message, String path) {
         ErrorResponse error = ErrorResponse.builder()
                 .success(false)
