@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { cashSessionApi } from "../api/cashSessionApi";
+import { useAuth } from "../context/AuthContext";
+import { useStoreSettings } from "../context/StoreSettingsContext";
 import CloseCashSessionModal from "../components/CloseCashSessionModal";
 import OpenCashSessionModal from "../components/OpenCashSessionModal";
 import Button from "../components/Button";
@@ -36,6 +38,10 @@ function toIsoDateTime(localValue) {
 }
 
 function CashSessionsPage() {
+  const { user } = useAuth();
+  const { settings } = useStoreSettings();
+  const isAdmin = user?.role === "ADMIN";
+  const currencyCode = settings?.currency || "USD";
   const [currentSession, setCurrentSession] = useState(null);
   const [currentSessionNotice, setCurrentSessionNotice] = useState("");
   const [filters, setFilters] = useState({ ...initialFilters });
@@ -97,7 +103,7 @@ function CashSessionsPage() {
         page,
         size,
         status: appliedFilters.status || undefined,
-        cashierId: appliedFilters.cashierId ? Number(appliedFilters.cashierId) : undefined,
+        cashierId: isAdmin && appliedFilters.cashierId ? Number(appliedFilters.cashierId) : undefined,
         from: toIsoDateTime(appliedFilters.from),
         to: toIsoDateTime(appliedFilters.to)
       });
@@ -194,21 +200,26 @@ function CashSessionsPage() {
       title: "Opening",
       className: "text-right",
       cellClassName: "text-right",
-      render: (session) => formatCurrency(session.openingAmount)
+      render: (session) => formatCurrency(session.openingAmount, currencyCode)
     },
     {
       key: "expectedAmount",
       title: "Expected",
       className: "text-right",
       cellClassName: "text-right",
-      render: (session) => formatCurrency(session.expectedAmount)
+      render: (session) =>
+        session.expectedAmount == null && session.status === "OPEN" ? (
+          <span className="text-xs italic text-amber-700">Hidden (Blind)</span>
+        ) : (
+          formatCurrency(session.expectedAmount, currencyCode)
+        )
     },
     {
       key: "closingAmount",
       title: "Closing",
       className: "text-right",
       cellClassName: "text-right",
-      render: (session) => formatCurrency(session.closingAmount)
+      render: (session) => formatCurrency(session.closingAmount, currencyCode)
     },
     {
       key: "differenceAmount",
@@ -222,7 +233,7 @@ function CashSessionsPage() {
               ? "text-emerald-700"
               : "text-red-700"
         }`,
-      render: (session) => formatCurrency(session.differenceAmount)
+      render: (session) => formatCurrency(session.differenceAmount, currencyCode)
     },
     {
       key: "openedAt",
@@ -252,11 +263,11 @@ function CashSessionsPage() {
         }
       />
 
-      {successMessage && <div className="rounded-md bg-emerald-50 p-3 text-sm text-emerald-700">{successMessage}</div>}
+      {successMessage && <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-700">{successMessage}</div>}
       <ErrorMessage message={pageError} />
 
-      <div className="rounded-xl border border-brownpos-100 bg-white p-4 shadow-soft">
-        <h2 className="text-base font-semibold text-ink">Current Session</h2>
+      <div className="rounded-2xl border border-brownpos-200/80 bg-white p-5">
+        <h2 className="text-base font-bold text-ink">Current Session</h2>
 
         {loadingCurrentSession && <p className="mt-3 text-sm text-slate-500">Loading current session...</p>}
 
@@ -273,10 +284,15 @@ function CashSessionsPage() {
               <StatusBadge value={currentSession.status} label={codeToLabel(currentSession.status)} size="sm" />
             </p>
             <p>
-              <span className="font-semibold">Opening:</span> {formatCurrency(currentSession.openingAmount)}
+              <span className="font-semibold">Opening:</span> {formatCurrency(currentSession.openingAmount, currencyCode)}
             </p>
             <p>
-              <span className="font-semibold">Expected:</span> {formatCurrency(currentSession.expectedAmount)}
+              <span className="font-semibold">Expected:</span>{" "}
+              {currentSession.expectedAmount == null ? (
+                <span className="italic text-amber-700">Hidden until closed (Blind Mode)</span>
+              ) : (
+                formatCurrency(currentSession.expectedAmount, currencyCode)
+              )}
             </p>
             <p>
               <span className="font-semibold">Opened:</span> {formatDateTime(currentSession.openedAt)}
@@ -301,14 +317,16 @@ function CashSessionsPage() {
             placeholder="All statuses"
           />
 
-          <Input
-            label="Cashier ID"
-            type="number"
-            min={1}
-            value={filters.cashierId}
-            onChange={(event) => setFilters((prev) => ({ ...prev, cashierId: event.target.value }))}
-            placeholder="Optional"
-          />
+          {isAdmin && (
+            <Input
+              label="Cashier ID"
+              type="number"
+              min={1}
+              value={filters.cashierId}
+              onChange={(event) => setFilters((prev) => ({ ...prev, cashierId: event.target.value }))}
+              placeholder="Optional"
+            />
+          )}
 
           <Input
             label="From"
@@ -325,14 +343,14 @@ function CashSessionsPage() {
           />
 
           <label className="block text-sm">
-            <span className="mb-1 block font-medium text-slate-700">Page Size</span>
+            <span className="mb-1.5 block text-xs font-semibold text-slate-700">Page Size</span>
             <select
               value={size}
               onChange={(event) => {
                 setPage(0);
                 setSize(Number(event.target.value));
               }}
-              className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-brownpos-500 focus:outline-none"
+              className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 transition focus:border-brownpos-500 focus:outline-none focus:ring-2 focus:ring-brownpos-200/70"
             >
               <option value={10}>10</option>
               <option value={20}>20</option>

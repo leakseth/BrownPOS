@@ -2,6 +2,7 @@ package com.brownpos.backend.service.impl;
 
 import com.brownpos.backend.dto.StoreSettingRequest;
 import com.brownpos.backend.dto.StoreSettingResponse;
+import com.brownpos.backend.entity.RoleName;
 import com.brownpos.backend.entity.StoreSetting;
 import com.brownpos.backend.entity.User;
 import com.brownpos.backend.exception.BadRequestException;
@@ -21,6 +22,7 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -137,5 +139,18 @@ class StoreSettingServiceImplTest {
     void shouldRejectNullSettingValue() {
         assertThrows(BadRequestException.class,
                 () -> storeSettingService.updateSettingByKey("STORE_NAME", null, "admin@brownpos.com"));
+    }
+
+    @Test
+    void shouldRejectEnablingManagerPinWhenNoAdminHasPinSet() {
+        when(userRepository.findByRoleNameAndActiveTrueAndPinHashIsNotNull(RoleName.ADMIN))
+                .thenReturn(List.of());
+
+        StoreSettingRequest request = StoreSettingRequest.builder()
+                .requireManagerPin(true)
+                .build();
+
+        assertThrows(BadRequestException.class,
+                () -> storeSettingService.updateSettings(request, "admin@brownpos.com"));
     }
 }

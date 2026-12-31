@@ -4,7 +4,10 @@ import com.brownpos.backend.dto.CashSessionResponse;
 import com.brownpos.backend.dto.CloseCashSessionRequest;
 import com.brownpos.backend.dto.OpenCashSessionRequest;
 import com.brownpos.backend.dto.PageResponse;
+import com.brownpos.backend.exception.ResourceNotFoundException;
+import com.brownpos.backend.repository.UserRepository;
 import com.brownpos.backend.service.CashSessionService;
+import com.brownpos.backend.service.StoreSettingService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
@@ -30,6 +33,8 @@ import java.time.LocalDateTime;
 public class CashSessionController {
 
     private final CashSessionService cashSessionService;
+    private final UserRepository userRepository;
+    private final StoreSettingService storeSettingService;
 
     @PostMapping("/open")
     @PreAuthorize("hasAnyRole('ADMIN', 'CASHIER')")
@@ -64,9 +69,18 @@ public class CashSessionController {
             @RequestParam(required = false) Long cashierId,
             @RequestParam(required = false) String status,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime from,
-            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime to
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime to,
+            Authentication authentication
     ) {
+        boolean isCashier = authentication.getAuthorities().stream()
+                .anyMatch(authority -> "ROLE_CASHIER".equals(authority.getAuthority()));
+        if (isCashier) {
+            cashierId = userRepository.findByEmailIgnoreCase(authentication.getName())
+                    .orElseThrow(() -> new ResourceNotFoundException("User not found"))
+                    .getId();
+        }
+        boolean hideOpenExpected = isCashier && storeSettingService.isBlindCashCloseEnabled();
         Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "openedAt"));
-        return ResponseEntity.ok(cashSessionService.getSessions(pageable, cashierId, status, from, to));
+        return ResponseEntity.ok(cashSessionService.getSessions(pageable, cashierId, status, from, to, hideOpenExpected));
     }
 }

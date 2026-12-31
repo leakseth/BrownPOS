@@ -3,6 +3,8 @@ package com.brownpos.backend.controller;
 import com.brownpos.backend.dto.CashMovementRequest;
 import com.brownpos.backend.dto.CashMovementResponse;
 import com.brownpos.backend.dto.PageResponse;
+import com.brownpos.backend.exception.ResourceNotFoundException;
+import com.brownpos.backend.repository.UserRepository;
 import com.brownpos.backend.service.CashMovementService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -29,6 +31,7 @@ import java.time.LocalDateTime;
 public class CashMovementController {
 
     private final CashMovementService cashMovementService;
+    private final UserRepository userRepository;
 
     @GetMapping
     @PreAuthorize("hasAnyRole('ADMIN', 'CASHIER')")
@@ -38,10 +41,19 @@ public class CashMovementController {
             @RequestParam(required = false) Long cashSessionId,
             @RequestParam(required = false) String type,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime from,
-            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime to
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime to,
+            Authentication authentication
     ) {
+        Long scopedCashierId = null;
+        boolean isCashier = authentication.getAuthorities().stream()
+                .anyMatch(authority -> "ROLE_CASHIER".equals(authority.getAuthority()));
+        if (isCashier) {
+            scopedCashierId = userRepository.findByEmailIgnoreCase(authentication.getName())
+                    .orElseThrow(() -> new ResourceNotFoundException("User not found"))
+                    .getId();
+        }
         Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt"));
-        return ResponseEntity.ok(cashMovementService.getCashMovements(pageable, cashSessionId, type, from, to));
+        return ResponseEntity.ok(cashMovementService.getCashMovements(pageable, cashSessionId, scopedCashierId, type, from, to));
     }
 
     @PostMapping

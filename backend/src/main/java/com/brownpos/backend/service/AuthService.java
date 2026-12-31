@@ -10,5 +10,9 @@ public interface AuthService {
 
     AuthResponse register(RegisterRequest request);
 
+    default AuthResponse register(RegisterRequest request, String actorEmail) {
+        return register(request);
+    }
+
     UserProfileResponse getCurrentUserProfile(String email);
 }

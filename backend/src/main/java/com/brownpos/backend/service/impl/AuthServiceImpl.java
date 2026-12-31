@@ -73,6 +73,12 @@ public class AuthServiceImpl implements AuthService {
     @Override
     @Transactional
     public AuthResponse register(RegisterRequest request) {
+        return register(request, null);
+    }
+
+    @Override
+    @Transactional
+    public AuthResponse register(RegisterRequest request, String actorEmail) {
         String normalizedEmail = request.getEmail().trim().toLowerCase();
         if (userRepository.existsByEmailIgnoreCase(normalizedEmail)) {
             throw new BadRequestException("Email is already registered.");
@@ -93,8 +99,12 @@ public class AuthServiceImpl implements AuthService {
         CustomUserDetails userDetails = new CustomUserDetails(savedUser);
         String token = jwtService.generateToken(userDetails, savedUser.getRole().getName().name());
 
+        User actor = StringUtils.hasText(actorEmail)
+                ? userRepository.findByEmailIgnoreCase(actorEmail.trim()).orElse(savedUser)
+                : savedUser;
+
         auditLogService.log(
-                savedUser,
+                actor,
                 "USER_REGISTER",
                 "USER",
                 String.valueOf(savedUser.getId()),

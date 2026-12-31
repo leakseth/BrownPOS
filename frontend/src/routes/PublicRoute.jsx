@@ -7,7 +7,7 @@ function PublicRoute() {
   if (loading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#f4f1ec]">
-        <div className="rounded-xl border border-brownpos-100 bg-white px-5 py-4 text-sm font-medium text-slate-700 shadow-soft">
+        <div className="rounded-xl border border-brownpos-200/80 bg-white px-5 py-4 text-sm font-medium text-slate-700">
           Loading session...
         </div>
       </div>

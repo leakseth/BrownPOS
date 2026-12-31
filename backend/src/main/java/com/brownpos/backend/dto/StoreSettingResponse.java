@@ -20,6 +20,13 @@ public class StoreSettingResponse {
     private BigDecimal taxRate;
     private String receiptFooterMessage;
     private String currency;
+    private BigDecimal exchangeRateKhr;
+    private Boolean requireManagerPin;
+    private Boolean blindCashClose;
+    private String khqrAccountId;
+    private String khqrMerchantName;
+    private String khqrMerchantCity;
+    private String khqrStaticPayload;
     private String logoUrl;
     private LocalDateTime updatedAt;
 }

@@ -5,6 +5,7 @@ import com.brownpos.backend.dto.AbaCallbackResponse;
 import com.brownpos.backend.dto.AbaPaymentStatusResponse;
 import com.brownpos.backend.dto.AbaQrRequest;
 import com.brownpos.backend.dto.AbaQrResponse;
+import com.brownpos.backend.entity.AbaQrPayment;
 import com.brownpos.backend.entity.PaymentStatus;
 import com.brownpos.backend.entity.PaymentTransaction;
 import com.brownpos.backend.exception.BadRequestException;
@@ -47,6 +48,7 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -68,6 +70,28 @@ class AbaPaymentServiceImplTest {
             "currency",
             "callback_url",
             "return_deeplink",
+            "custom_fields",
+            "return_params",
+            "payout",
+            "lifetime",
+            "qr_image_template"
+    );
+
+    private static final List<String> OFFICIAL_QR_HASH_FIELDS = List.of(
+            "req_time",
+            "merchant_id",
+            "tran_id",
+            "amount",
+            "items",
+            "first_name",
+            "last_name",
+            "email",
+            "phone",
+            "purchase_type",
+            "payment_option",
+            "callback_url",
+            "return_deeplink",
+            "currency",
             "custom_fields",
             "return_params",
             "payout",
@@ -308,7 +332,7 @@ class AbaPaymentServiceImplTest {
         assertEquals("5.5", String.valueOf(payload.get("amount")));
         assertTrue(payload.get("amount") instanceof Number);
         assertFalse(OFFICIAL_SAMPLE_FIELDS.contains("hash"));
-        assertHashMatchesFields(payload, OFFICIAL_SAMPLE_FIELDS);
+        assertHashMatchesFields(payload, OFFICIAL_QR_HASH_FIELDS);
     }
 
     @Test
@@ -323,7 +347,7 @@ class AbaPaymentServiceImplTest {
                         .build()
         );
 
-        List<String> expectedHashFields = OFFICIAL_SAMPLE_FIELDS.stream()
+        List<String> expectedHashFields = OFFICIAL_QR_HASH_FIELDS.stream()
                 .filter(field -> payload.get(field) != null)
                 .toList();
         assertEquals(null, payload.get("return_deeplink"));
@@ -550,6 +574,11 @@ class AbaPaymentServiceImplTest {
     @Test
     void allStrategiesShouldBeDeterministicForFieldOrder() {
         Map<String, List<String>> expectedFieldsByStrategy = new LinkedHashMap<>();
+        expectedFieldsByStrategy.put("official-qr-order", List.of(
+                "req_time", "merchant_id", "tran_id", "amount", "items", "first_name", "last_name",
+                "email", "phone", "purchase_type", "payment_option", "callback_url", "currency",
+                "return_params", "lifetime"
+        ));
         expectedFieldsByStrategy.put("posted-order", List.of(
                 "req_time", "merchant_id", "tran_id", "first_name", "last_name", "email", "phone",
                 "amount", "purchase_type", "payment_option", "items", "currency", "callback_url",
@@ -658,7 +687,27 @@ class AbaPaymentServiceImplTest {
     }
 
     @Test
+    void amountModeDecimalTrimShouldNotProduceScientificNotationForMultiplesOfTen() {
+        properties.setQrAmountMode("decimal-trim");
+        properties.setQrItemsPriceMode("decimal-trim");
+
+        Map<String, Object> payload = createQrAndCapturePayload(
+                AbaQrRequest.builder()
+                        .orderNumber("SALE-ORDER-TEN")
+                        .amount(new BigDecimal("10.00"))
+                        .currency("USD")
+                        .build()
+        );
+
+        assertEquals("10", String.valueOf(payload.get("amount")));
+        String decodedItemsJson = decodeBase64(String.valueOf(payload.get("items")));
+        assertTrue(decodedItemsJson.contains("\"price\":10}"));
+        assertFalse(decodedItemsJson.contains("1E+1"));
+    }
+
+    @Test
     void postedBodyAndHashShouldUseSameAmountAndItemsValues() {
+        properties.setQrHashStrategy("official-qr-order");
         properties.setQrHashIncludeReturnParams(true);
         properties.setQrHashIncludeLifetime(true);
         properties.setQrHashCallbackMode("posted");
@@ -682,16 +731,16 @@ class AbaPaymentServiceImplTest {
                         "req_time",
                         "merchant_id",
                         "tran_id",
+                        "amount",
+                        "items",
                         "first_name",
                         "last_name",
                         "email",
                         "phone",
-                        "amount",
                         "purchase_type",
                         "payment_option",
-                        "items",
-                        "currency",
                         "callback_url",
+                        "currency",
                         "return_params",
                         "lifetime"
                 )
@@ -701,6 +750,7 @@ class AbaPaymentServiceImplTest {
     @Test
     void debugLogShouldShowNoExcludedFieldsWhenConfiguredToIncludeReturnParamsAndLifetime() {
         properties.setDebugHash(true);
+        properties.setQrHashStrategy("official-qr-order");
         properties.setQrHashIncludeReturnParams(true);
         properties.setQrHashIncludeLifetime(true);
         properties.setQrHashCallbackMode("posted");
@@ -726,16 +776,16 @@ class AbaPaymentServiceImplTest {
                             "req_time",
                             "merchant_id",
                             "tran_id",
+                            "amount",
+                            "items",
                             "first_name",
                             "last_name",
                             "email",
                             "phone",
-                            "amount",
                             "purchase_type",
                             "payment_option",
-                            "items",
-                            "currency",
                             "callback_url",
+                            "currency",
                             "return_params",
                             "lifetime"
                     )
@@ -751,7 +801,7 @@ class AbaPaymentServiceImplTest {
                 .reduce((first, second) -> second)
                 .orElse("");
 
-        assertTrue(debugLog.contains("qr_hash_strategy=posted-order"));
+        assertTrue(debugLog.contains("qr_hash_strategy=official-qr-order"));
         assertTrue(debugLog.contains("fields_posted_but_not_hashed=[]"));
     }
 
@@ -839,6 +889,26 @@ class AbaPaymentServiceImplTest {
     }
 
     @Test
+    void shouldAcceptCallbackWhenRawBodySignatureValid() {
+        String rawBody = "{\"tran_id\":\"TXN-RAW-001\",\"status\":\"0\",\"merchant_ref_no\":\"REF-RAW-001\"}";
+        Map<String, Object> payload = Map.of(
+                "tran_id", "TXN-RAW-001",
+                "status", "0",
+                "merchant_ref_no", "REF-RAW-001"
+        );
+        String signature = abaSignatureService.generateHashFromOrderedValues(
+                List.of(rawBody),
+                properties.getPublicKey()
+        );
+
+        AbaCallbackResponse response = abaPaymentService.handleCallback(payload, rawBody, signature);
+
+        assertTrue(response.isSuccess());
+        assertEquals("TXN-RAW-001", response.getTransactionId());
+        assertEquals(PaymentStatus.PAID.name(), response.getPaymentStatus());
+    }
+
+    @Test
     void callbackStatusCode00ShouldMapToPaid() {
         Map<String, Object> payload = Map.of(
                 "tran_id", "TXN-004",
@@ -859,6 +929,64 @@ class AbaPaymentServiceImplTest {
         assertCallbackMappedStatus("FAILED", PaymentStatus.FAILED.name());
         assertCallbackMappedStatus("CANCELLED", PaymentStatus.CANCELLED.name());
         assertCallbackMappedStatus("EXPIRED", PaymentStatus.EXPIRED.name());
+    }
+
+    @Test
+    void mockModeShouldGenerateLocalQrAndAllowSimulatedConfirmationWithoutExternalCalls() {
+        properties.setMode("mock");
+        properties.setMerchantId("");
+        properties.setPublicKey("");
+        properties.setApiUrl("");
+
+        Map<String, AbaQrPayment> store = new LinkedHashMap<>();
+        when(abaQrPaymentRepository.save(any(AbaQrPayment.class))).thenAnswer(invocation -> {
+            AbaQrPayment saved = invocation.getArgument(0);
+            store.put(saved.getAbaTransactionId(), saved);
+            return saved;
+        });
+        when(abaQrPaymentRepository.findFirstByAbaTransactionIdOrderByCreatedAtDesc(anyString()))
+                .thenAnswer(invocation -> Optional.ofNullable(store.get(invocation.getArgument(0))));
+
+        AbaQrResponse qr = abaPaymentService.createQr(
+                AbaQrRequest.builder()
+                        .orderNumber("SALE-MOCK-001")
+                        .amount(new BigDecimal("2.42"))
+                        .currency("USD")
+                        .build(),
+                "admin@brownpos.com"
+        );
+
+        assertTrue(qr.isSuccess());
+        assertEquals("mock", qr.getMode());
+        assertEquals("PENDING", qr.getPaymentStatus());
+        assertTrue(qr.getQrImageUrl().startsWith("data:image/svg+xml;base64,"));
+        verify(abaPaywayClient, never()).createQr(anyString(), anyMap());
+
+        AbaPaymentStatusResponse beforePaid = abaPaymentService.getStatus(qr.getTransactionId());
+        assertFalse(Boolean.TRUE.equals(beforePaid.getPaid()));
+
+        AbaPaymentStatusResponse simulated = abaPaymentService.simulateMockPayment(qr.getTransactionId(), "PAID");
+        assertTrue(Boolean.TRUE.equals(simulated.getPaid()));
+        assertEquals("PAID", simulated.getPaymentStatus());
+
+        AbaPaymentStatusResponse verified = abaPaymentService.verifyPaymentForCheckout(
+                qr.getTransactionId(),
+                new BigDecimal("2.42")
+        );
+        assertTrue(Boolean.TRUE.equals(verified.getPaid()));
+        verify(abaPaywayClient, never()).checkTransaction(anyString(), anyMap(), anyBoolean());
+    }
+
+    @Test
+    void simulateMockPaymentShouldBeRejectedOutsideMockMode() {
+        properties.setMode("sandbox");
+
+        BadRequestException ex = assertThrows(
+                BadRequestException.class,
+                () -> abaPaymentService.simulateMockPayment("MOCK-123", "PAID")
+        );
+
+        assertTrue(ex.getMessage().contains("ABA_PAYWAY_MODE=mock"));
     }
 
     private Map<String, Object> createQrAndCapturePayload(AbaQrRequest request) {

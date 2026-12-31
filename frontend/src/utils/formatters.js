@@ -118,6 +118,27 @@ export function formatCashMovementType(type) {
   return labels[normalized] || "System";
 }
 
+export function formatOrderType(type) {
+  const normalized = String(type || "").toUpperCase();
+  const labels = {
+    TAKEAWAY: "Takeaway",
+    DINE_IN: "Dine-in",
+    DELIVERY: "Delivery"
+  };
+  return labels[normalized] || "Takeaway";
+}
+
+export function formatQueueNumber(queueNumber) {
+  if (queueNumber == null || queueNumber === "") {
+    return "";
+  }
+  const num = Number(queueNumber);
+  if (!Number.isFinite(num) || num <= 0) {
+    return "";
+  }
+  return `#${String(Math.floor(num)).padStart(3, "0")}`;
+}
+
 export function formatUserRole(role) {
   const normalized = String(role || "").toUpperCase();
   const labels = {

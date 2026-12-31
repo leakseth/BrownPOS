@@ -22,4 +22,6 @@ public class RefundRequest {
     @NotEmpty(message = "At least one refund item is required.")
     @Valid
     private List<RefundItemRequest> items;
+
+    private String managerPin;
 }

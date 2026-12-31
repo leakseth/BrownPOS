@@ -11,23 +11,30 @@ import com.brownpos.backend.dto.SaleResponse;
 import com.brownpos.backend.dto.VoidSaleRequest;
 import com.brownpos.backend.entity.CashSession;
 import com.brownpos.backend.entity.Customer;
+import com.brownpos.backend.entity.DiscountType;
+import com.brownpos.backend.entity.FulfillmentStatus;
+import com.brownpos.backend.entity.OrderType;
 import com.brownpos.backend.entity.Payment;
 import com.brownpos.backend.entity.PaymentMethod;
+import com.brownpos.backend.entity.PaymentStatus;
 import com.brownpos.backend.entity.PaymentTransaction;
 import com.brownpos.backend.entity.Product;
 import com.brownpos.backend.entity.Refund;
 import com.brownpos.backend.entity.RefundItem;
 import com.brownpos.backend.entity.RefundStatus;
+import com.brownpos.backend.entity.RoleName;
 import com.brownpos.backend.entity.Sale;
 import com.brownpos.backend.entity.SaleItem;
 import com.brownpos.backend.entity.SaleStatus;
 import com.brownpos.backend.entity.User;
 import com.brownpos.backend.exception.BadRequestException;
+import com.brownpos.backend.exception.ForbiddenException;
 import com.brownpos.backend.exception.ResourceNotFoundException;
 import com.brownpos.backend.mapper.SaleMapper;
 import com.brownpos.backend.repository.CashSessionRepository;
 import com.brownpos.backend.repository.CashMovementRepository;
 import com.brownpos.backend.repository.CustomerRepository;
+import com.brownpos.backend.repository.HeldOrderRepository;
 import com.brownpos.backend.repository.RefundRepository;
 import com.brownpos.backend.repository.SaleRepository;
 import com.brownpos.backend.repository.UserRepository;
@@ -39,20 +46,25 @@ import com.brownpos.backend.service.PaymentService;
 import com.brownpos.backend.service.PricingService;
 import com.brownpos.backend.service.SaleService;
 import com.brownpos.backend.service.StockService;
+import com.brownpos.backend.service.StoreSettingService;
 import com.brownpos.backend.service.model.PricingSummary;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -66,6 +78,8 @@ public class SaleServiceImpl implements SaleService {
     private final RefundRepository refundRepository;
     private final CashSessionRepository cashSessionRepository;
     private final CashMovementRepository cashMovementRepository;
+    private final HeldOrderRepository heldOrderRepository;
+    private final ModifierPricingResolver modifierPricingResolver;
     private final SaleMapper saleMapper;
     private final StockService stockService;
     private final PricingService pricingService;
@@ -74,6 +88,8 @@ public class SaleServiceImpl implements SaleService {
     private final OrderNumberService orderNumberService;
     private final AuditLogService auditLogService;
     private final CashSessionService cashSessionService;
+    private final StoreSettingService storeSettingService;
+    private final PasswordEncoder passwordEncoder;
 
     @Override
     @Transactional
@@ -84,15 +100,39 @@ public class SaleServiceImpl implements SaleService {
 
         Map<Product, Integer> productQuantities = new HashMap<>();
         List<LineItem> lineItems = new ArrayList<>();
+        List<PricingService.PricedLine> pricedLines = new ArrayList<>();
 
         for (CheckoutItemRequest itemRequest : request.getItems()) {
             Product product = stockService.getActiveProductForSale(itemRequest.getProductId());
-            stockService.ensureStock(product, itemRequest.getQuantity());
-            productQuantities.merge(product, itemRequest.getQuantity(), Integer::sum);
-            lineItems.add(new LineItem(product, itemRequest.getQuantity()));
+            int totalRequestedQty = productQuantities.merge(product, itemRequest.getQuantity(), Integer::sum);
+            stockService.ensureStock(product, totalRequestedQty);
+            String itemNote = StringUtils.hasText(itemRequest.getItemNote()) ? itemRequest.getItemNote().trim() : null;
+            if (itemNote != null && itemNote.length() > 255) {
+                itemNote = itemNote.substring(0, 255);
+            }
+            ModifierPricingResolver.ResolvedModifiers resolvedModifiers =
+                    modifierPricingResolver.resolve(itemRequest.getModifierOptionIds());
+            BigDecimal effectiveUnitPrice = product.getPrice()
+                    .add(resolvedModifiers.priceDelta())
+                    .setScale(2, RoundingMode.HALF_UP);
+
+            lineItems.add(new LineItem(
+                    product,
+                    itemRequest.getQuantity(),
+                    itemNote,
+                    effectiveUnitPrice,
+                    resolvedModifiers.summary(),
+                    resolvedModifiers.priceDelta()
+            ));
+            pricedLines.add(new PricingService.PricedLine(effectiveUnitPrice, itemRequest.getQuantity()));
         }
 
-        PricingSummary pricing = pricingService.calculate(productQuantities, request.getTaxRate(), request.getDiscount());
+        OrderType orderType = parseOrderType(request.getOrderType());
+        DiscountType discountType = parseDiscountType(request.getDiscountType());
+        String tableNumber = normalizeOptionalText(request.getTableNumber(), 30);
+        Integer queueNumber = nextDailyQueueNumber();
+
+        PricingSummary pricing = pricingService.calculateLines(pricedLines, request.getTaxRate(), request.getDiscount(), discountType);
         List<PaymentTransaction> transactions = paymentService.buildTransactions(request, cashier, pricing.getTotal());
         PaymentMethod primaryPaymentMethod = transactions.get(0).getPaymentMethod();
 
@@ -107,7 +147,11 @@ public class SaleServiceImpl implements SaleService {
                 .total(pricing.getTotal())
                 .status(SaleStatus.COMPLETED)
                 .paymentMethod(primaryPaymentMethod)
-                .note(request.getNote())
+                .orderType(orderType)
+                .tableNumber(tableNumber)
+                .queueNumber(queueNumber)
+                .fulfillmentStatus(FulfillmentStatus.NEW)
+                .note(normalizeOptionalText(request.getNote(), 255))
                 .build();
 
         sale = saleRepository.save(sale);
@@ -124,10 +168,16 @@ public class SaleServiceImpl implements SaleService {
                     .sale(sale)
                     .product(product)
                     .productNameSnapshot(product.getName())
-                    .price(product.getPrice())
+                    .price(lineItem.effectiveUnitPrice())
                     .quantity(quantity)
                     .refundedQuantity(0)
-                    .lineTotal(product.getPrice().multiply(BigDecimal.valueOf(quantity)).setScale(2, RoundingMode.HALF_UP))
+                    .lineTotal(lineItem.effectiveUnitPrice().multiply(BigDecimal.valueOf(quantity)).setScale(2, RoundingMode.HALF_UP))
+                    .itemNote(lineItem.itemNote())
+                    .modifiersSummary(lineItem.modifiersSummary())
+                    .modifiersPriceDelta(lineItem.modifiersPriceDelta())
+                    .costPriceSnapshot(product.getCostPrice() != null
+                            ? product.getCostPrice().setScale(2, RoundingMode.HALF_UP)
+                            : BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP))
                     .build();
             sale.addItem(saleItem);
 
@@ -146,6 +196,10 @@ public class SaleServiceImpl implements SaleService {
 
         BigDecimal cashCollected = calculateNetCashCollected(sale);
         cashSessionService.recordCashSaleIfApplicable(cashSession, cashCollected, cashier, sale.getId());
+
+        if (request.getHeldOrderId() != null && heldOrderRepository.existsById(request.getHeldOrderId())) {
+            heldOrderRepository.deleteById(request.getHeldOrderId());
+        }
 
         auditLogService.log(
                 cashier,
@@ -208,6 +262,8 @@ public class SaleServiceImpl implements SaleService {
             throw new BadRequestException("Partially refunded sale cannot be voided.");
         }
 
+        User approver = verifyManagerPinIfRequired(actor, request.getManagerPin());
+
         if (Boolean.TRUE.equals(request.getReturnStock())) {
             for (SaleItem item : sale.getItems()) {
                 int stockBefore = item.getProduct().getStockQuantity();
@@ -238,16 +294,26 @@ public class SaleServiceImpl implements SaleService {
         );
 
         sale.setStatus(SaleStatus.VOIDED);
+        sale.setFulfillmentStatus(FulfillmentStatus.COMPLETED);
         sale.setVoidReason(request.getReason());
         sale.setVoidedAt(LocalDateTime.now());
+        if (sale.getPayment() != null) {
+            sale.getPayment().setPaymentStatus(PaymentStatus.CANCELLED);
+        }
+        if (sale.getPaymentTransactions() != null) {
+            for (PaymentTransaction tx : sale.getPaymentTransactions()) {
+                tx.setPaymentStatus(PaymentStatus.CANCELLED);
+            }
+        }
         sale = saleRepository.save(sale);
 
+        String approvalNote = approver != null ? " (Approved by Manager: " + approver.getName() + ")" : "";
         auditLogService.log(
                 actor,
                 "SALE_VOID",
                 "SALE",
                 String.valueOf(sale.getId()),
-                "Voided sale " + sale.getOrderNumber() + ". Reason: " + request.getReason(),
+                "Voided sale " + sale.getOrderNumber() + ". Reason: " + request.getReason() + approvalNote,
                 null,
                 null
         );
@@ -268,6 +334,8 @@ public class SaleServiceImpl implements SaleService {
             throw new BadRequestException("Sale is already fully refunded.");
         }
 
+        User approver = verifyManagerPinIfRequired(actor, request.getManagerPin());
+
         Refund refund = Refund.builder()
                 .refundNumber("TMP-" + UUID.randomUUID())
                 .sale(sale)
@@ -280,7 +348,7 @@ public class SaleServiceImpl implements SaleService {
         refund = refundRepository.save(refund);
         orderNumberService.assignRefundNumber(refund);
 
-        BigDecimal refundTotal = BigDecimal.ZERO;
+        BigDecimal itemsGrossSubtotal = BigDecimal.ZERO;
         for (RefundItemRequest itemRequest : request.getItems()) {
             SaleItem saleItem = findSaleItem(sale, itemRequest.getSaleItemId());
 
@@ -306,7 +374,7 @@ public class SaleServiceImpl implements SaleService {
             refund.addItem(refundItem);
 
             saleItem.setRefundedQuantity(saleItem.getRefundedQuantity() + itemRequest.getQuantity());
-            refundTotal = refundTotal.add(lineTotal);
+            itemsGrossSubtotal = itemsGrossSubtotal.add(lineTotal);
 
             if (refundItem.getReturnToStock()) {
                 int stockBefore = saleItem.getProduct().getStockQuantity();
@@ -324,9 +392,10 @@ public class SaleServiceImpl implements SaleService {
             }
         }
 
-        refund.setRefundTotal(refundTotal.setScale(2, RoundingMode.HALF_UP));
-
         boolean fullyRefunded = sale.getItems().stream().allMatch(item -> item.getRefundedQuantity() >= item.getQuantity());
+        BigDecimal refundTotal = calculateEffectiveRefundTotal(sale, itemsGrossSubtotal, fullyRefunded);
+        refund.setRefundTotal(refundTotal);
+
         sale.setRefundedTotal(sale.getRefundedTotal().add(refund.getRefundTotal()).setScale(2, RoundingMode.HALF_UP));
         sale.setStatus(fullyRefunded ? SaleStatus.REFUNDED : SaleStatus.PARTIALLY_REFUNDED);
         refund.setStatus(fullyRefunded ? RefundStatus.COMPLETED : RefundStatus.PARTIAL);
@@ -343,12 +412,13 @@ public class SaleServiceImpl implements SaleService {
                 "Cash out for refund " + refund.getRefundNumber()
         );
 
+        String approvalNote = approver != null ? " (Approved by Manager: " + approver.getName() + ")" : "";
         auditLogService.log(
                 actor,
                 "SALE_REFUND",
                 "SALE",
                 String.valueOf(sale.getId()),
-                "Refunded sale " + sale.getOrderNumber() + " with refund " + refund.getRefundNumber(),
+                "Refunded sale " + sale.getOrderNumber() + " with refund " + refund.getRefundNumber() + approvalNote,
                 null,
                 null
         );
@@ -380,6 +450,10 @@ public class SaleServiceImpl implements SaleService {
                     .orElseThrow(() -> new ResourceNotFoundException("Cash session not found with ID: " + cashSessionId));
             if (session.getStatus() != com.brownpos.backend.entity.CashSessionStatus.OPEN) {
                 throw new BadRequestException("Cash session is not open.");
+            }
+            boolean isAdmin = cashier.getRole() != null && cashier.getRole().getName() == RoleName.ADMIN;
+            if (!isAdmin && session.getCashier() != null && !session.getCashier().getId().equals(cashier.getId())) {
+                throw new ForbiddenException("You are not allowed to checkout using another cashier's cash session.");
             }
             return session;
         }
@@ -441,6 +515,27 @@ public class SaleServiceImpl implements SaleService {
                 .build();
     }
 
+    private BigDecimal calculateEffectiveRefundTotal(Sale sale, BigDecimal itemsGrossSubtotal, boolean fullyRefunded) {
+        BigDecimal saleTotal = sale.getTotal() == null ? BigDecimal.ZERO : sale.getTotal();
+        BigDecimal alreadyRefunded = sale.getRefundedTotal() == null ? BigDecimal.ZERO : sale.getRefundedTotal();
+        BigDecimal remainingRefundable = saleTotal.subtract(alreadyRefunded).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP);
+
+        if (fullyRefunded) {
+            return remainingRefundable;
+        }
+
+        BigDecimal saleSubtotal = sale.getSubtotal() == null ? BigDecimal.ZERO : sale.getSubtotal();
+        if (saleSubtotal.compareTo(BigDecimal.ZERO) <= 0) {
+            return itemsGrossSubtotal.min(remainingRefundable).setScale(2, RoundingMode.HALF_UP);
+        }
+
+        // Pro-rate sale-level tax and discount across refunded items so partial/full refunds align with sale.total.
+        BigDecimal proportionalRefund = itemsGrossSubtotal
+                .multiply(saleTotal)
+                .divide(saleSubtotal, 2, RoundingMode.HALF_UP);
+        return proportionalRefund.min(remainingRefundable).setScale(2, RoundingMode.HALF_UP);
+    }
+
     private BigDecimal calculateNetCashCollected(Sale sale) {
         return sale.getPaymentTransactions().stream()
                 .filter(tx -> tx.getPaymentMethod() == PaymentMethod.CASH)
@@ -475,6 +570,72 @@ public class SaleServiceImpl implements SaleService {
         return normalizedRequest.min(remainingCashRefundable).setScale(2, RoundingMode.HALF_UP);
     }
 
-    private record LineItem(Product product, int quantity) {
+    private OrderType parseOrderType(String value) {
+        if (!StringUtils.hasText(value)) {
+            return OrderType.TAKEAWAY;
+        }
+        try {
+            return OrderType.valueOf(value.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException ex) {
+            throw new BadRequestException("Invalid order type: " + value);
+        }
+    }
+
+    private DiscountType parseDiscountType(String value) {
+        if (!StringUtils.hasText(value)) {
+            return DiscountType.FIXED;
+        }
+        try {
+            return DiscountType.valueOf(value.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException ex) {
+            throw new BadRequestException("Invalid discount type: " + value);
+        }
+    }
+
+    private Integer nextDailyQueueNumber() {
+        LocalDate today = LocalDate.now();
+        Integer currentMax = saleRepository.findMaxQueueNumberBetween(
+                today.atStartOfDay(),
+                today.atTime(LocalTime.MAX)
+        );
+        return (currentMax == null ? 0 : currentMax) + 1;
+    }
+
+    private User verifyManagerPinIfRequired(User actor, String rawPin) {
+        if (actor == null || (actor.getRole() != null && actor.getRole().getName() == RoleName.ADMIN)) {
+            return null;
+        }
+        if (!storeSettingService.isManagerPinRequired()) {
+            return null;
+        }
+        if (!StringUtils.hasText(rawPin)) {
+            throw new ForbiddenException("Manager PIN is required to approve this action.");
+        }
+        String trimmedPin = rawPin.trim();
+        List<User> adminsWithPin = userRepository.findByRoleNameAndActiveTrueAndPinHashIsNotNull(RoleName.ADMIN);
+        for (User admin : adminsWithPin) {
+            if (passwordEncoder.matches(trimmedPin, admin.getPinHash())) {
+                return admin;
+            }
+        }
+        throw new ForbiddenException("Invalid Manager PIN.");
+    }
+
+    private String normalizeOptionalText(String value, int maxLen) {
+        if (!StringUtils.hasText(value)) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.length() > maxLen ? trimmed.substring(0, maxLen) : trimmed;
+    }
+
+    private record LineItem(
+            Product product,
+            int quantity,
+            String itemNote,
+            BigDecimal effectiveUnitPrice,
+            String modifiersSummary,
+            BigDecimal modifiersPriceDelta
+    ) {
     }
 }

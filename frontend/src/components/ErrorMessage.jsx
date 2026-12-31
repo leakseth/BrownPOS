@@ -6,12 +6,12 @@ function ErrorMessage({ message, title = "Something went wrong", className = "" 
   }
 
   return (
-    <div className={`rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700 ${className}`} role="alert">
-      <div className="flex items-start gap-2">
+    <div className={`rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 ${className}`} role="alert">
+      <div className="flex items-start gap-2.5">
         <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
         <div>
           <p className="font-semibold">{title}</p>
-          <p>{message}</p>
+          <p className="mt-0.5 text-xs leading-relaxed text-red-600">{message}</p>
         </div>
       </div>
     </div>

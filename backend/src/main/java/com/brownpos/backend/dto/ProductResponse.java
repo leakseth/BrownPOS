@@ -23,6 +23,9 @@ public class ProductResponse {
     private Integer stockQuantity;
     private Integer reorderLevel;
     private String sku;
+    private String barcode;
+    private String description;
+    private String imageUrl;
     private String status;
     private LocalDateTime createdDate;
     private LocalDateTime updatedDate;

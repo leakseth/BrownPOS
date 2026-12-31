@@ -8,6 +8,7 @@ import org.springframework.util.StringUtils;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -23,21 +24,21 @@ public class AbaSignatureService {
 
     private static final String HMAC_SHA_512 = "HmacSHA512";
     private static final List<String> CREATE_QR_CANONICAL_ORDER = List.of(
-            // Canonical order aligned to PayWay QR API request example fields.
+            // Official ABA PayWay Generate QR API b4hash concatenation order.
             "req_time",
             "merchant_id",
             "tran_id",
+            "amount",
+            "items",
             "first_name",
             "last_name",
             "email",
             "phone",
-            "amount",
             "purchase_type",
             "payment_option",
-            "items",
-            "currency",
             "callback_url",
             "return_deeplink",
+            "currency",
             "custom_fields",
             "return_params",
             "payout",
@@ -172,6 +173,18 @@ public class AbaSignatureService {
         );
     }
 
+    public boolean verifyRawCallbackSignature(String rawBody, String secretKey, String receivedSignature) {
+        if (!StringUtils.hasText(secretKey) || !StringUtils.hasText(receivedSignature) || !StringUtils.hasText(rawBody)) {
+            return false;
+        }
+
+        String expectedSignature = generateHmac(rawBody, secretKey);
+        return MessageDigest.isEqual(
+                expectedSignature.getBytes(StandardCharsets.UTF_8),
+                receivedSignature.trim().getBytes(StandardCharsets.UTF_8)
+        );
+    }
+
     public String normalizePrivateKey(String key) {
         if (!StringUtils.hasText(key)) {
             return "";
@@ -268,6 +281,9 @@ public class AbaSignatureService {
     private String stringifyValue(Object value) {
         if (value == null) {
             return "";
+        }
+        if (value instanceof BigDecimal decimalValue) {
+            return decimalValue.toPlainString();
         }
         if (value instanceof Number || value instanceof Boolean || value instanceof CharSequence) {
             return String.valueOf(value);

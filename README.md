@@ -76,9 +76,9 @@ mvn clean install
 mvn spring-boot:run
 ```
 
-Backend base URL: `http://localhost:8080`  
-API base URL: `http://localhost:8080/api`  
-Health endpoint: `http://localhost:8080/api/health`
+Backend base URL: `http://localhost:8081`  
+API base URL: `http://localhost:8081/api`  
+Health endpoint: `http://localhost:8081/api/health`
 
 ## Run Frontend
 

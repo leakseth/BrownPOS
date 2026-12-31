@@ -30,6 +30,23 @@ public interface CashMovementRepository extends JpaRepository<CashMovement, Long
     );
 
     @Query("""
+            SELECT m FROM CashMovement m
+            WHERE (:cashSessionId IS NULL OR m.cashSession.id = :cashSessionId)
+              AND (:cashierId IS NULL OR m.cashSession.cashier.id = :cashierId)
+              AND (:type IS NULL OR m.movementType = :type)
+              AND (:fromDate IS NULL OR m.createdAt >= :fromDate)
+              AND (:toDate IS NULL OR m.createdAt <= :toDate)
+            """)
+    Page<CashMovement> findCashMovementsForCashier(
+            @Param("cashSessionId") Long cashSessionId,
+            @Param("cashierId") Long cashierId,
+            @Param("type") CashMovementType type,
+            @Param("fromDate") LocalDateTime fromDate,
+            @Param("toDate") LocalDateTime toDate,
+            Pageable pageable
+    );
+
+    @Query("""
             SELECT COALESCE(SUM(m.amount), 0) FROM CashMovement m
             WHERE m.cashSession.id = :cashSessionId
               AND m.movementType IN :types

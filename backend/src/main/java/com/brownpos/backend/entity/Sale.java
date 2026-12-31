@@ -102,6 +102,25 @@ public class Sale {
     @Column(name = "payment_method", nullable = false, length = 30)
     private PaymentMethod paymentMethod;
 
+    @Enumerated(EnumType.STRING)
+    @Column(name = "order_type", nullable = false, length = 20)
+    @Default
+    private OrderType orderType = OrderType.TAKEAWAY;
+
+    @Column(name = "table_number", length = 30)
+    private String tableNumber;
+
+    @Column(name = "queue_number")
+    private Integer queueNumber;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "fulfillment_status", nullable = false, length = 20)
+    @Default
+    private FulfillmentStatus fulfillmentStatus = FulfillmentStatus.NEW;
+
+    @Column(name = "fulfilled_at")
+    private LocalDateTime fulfilledAt;
+
     @Column(name = "note", length = 255)
     private String note;
 
@@ -138,6 +157,12 @@ public class Sale {
         }
         if (paymentMethod == null) {
             paymentMethod = PaymentMethod.CASH;
+        }
+        if (orderType == null) {
+            orderType = OrderType.TAKEAWAY;
+        }
+        if (fulfillmentStatus == null) {
+            fulfillmentStatus = FulfillmentStatus.NEW;
         }
         if (status == null) {
             status = SaleStatus.COMPLETED;

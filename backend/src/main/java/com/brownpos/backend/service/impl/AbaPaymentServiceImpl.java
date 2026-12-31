@@ -13,16 +13,19 @@ import com.brownpos.backend.exception.BadRequestException;
 import com.brownpos.backend.exception.UnauthorizedException;
 import com.brownpos.backend.repository.AbaQrPaymentRepository;
 import com.brownpos.backend.repository.PaymentTransactionRepository;
+import com.brownpos.backend.dto.StoreSettingResponse;
 import com.brownpos.backend.service.AbaPaymentStatusMapper;
 import com.brownpos.backend.service.AbaPaymentService;
 import com.brownpos.backend.service.AbaPaywayClient;
 import com.brownpos.backend.service.AbaPaywayClientException;
 import com.brownpos.backend.service.AbaSignatureService;
+import com.brownpos.backend.service.StoreSettingService;
+import com.brownpos.backend.util.KhqrPayloadGenerator;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -45,7 +48,6 @@ import java.util.Optional;
 import java.util.Set;
 
 @Service
-@RequiredArgsConstructor
 public class AbaPaymentServiceImpl implements AbaPaymentService {
 
     private static final Logger log = LoggerFactory.getLogger(AbaPaymentServiceImpl.class);
@@ -64,6 +66,7 @@ public class AbaPaymentServiceImpl implements AbaPaymentService {
     private static final int MAX_MERCHANT_REF_LENGTH = 64;
     private static final String GENERATE_QR_ENDPOINT_PATH = "/api/payment-gateway/v1/payments/generate-qr";
     private static final String REDACTED_FIELD = "[redacted]";
+    private static final String QR_HASH_STRATEGY_OFFICIAL_QR_ORDER = "official-qr-order";
     private static final String QR_HASH_STRATEGY_POSTED_ORDER = "posted-order";
     private static final String QR_HASH_STRATEGY_CURRENT_ORDER = "current-order";
     private static final String QR_HASH_STRATEGY_DOCS_CORE_ORDER = "docs-core-order";
@@ -71,6 +74,27 @@ public class AbaPaymentServiceImpl implements AbaPaymentService {
     private static final String QR_HASH_STRATEGY_ALPHABETICAL_ORDER = "alphabetical-order";
     private static final String QR_REQUEST_MODE_OFFICIAL_SAMPLE = "official-sample";
     private static final String QR_NULL_HASH_MODE_SKIP = "skip";
+    private static final List<String> OFFICIAL_QR_HASH_FIELD_SEQUENCE = List.of(
+            "req_time",
+            "merchant_id",
+            "tran_id",
+            "amount",
+            "items",
+            "first_name",
+            "last_name",
+            "email",
+            "phone",
+            "purchase_type",
+            "payment_option",
+            "callback_url",
+            "return_deeplink",
+            "currency",
+            "custom_fields",
+            "return_params",
+            "payout",
+            "lifetime",
+            "qr_image_template"
+    );
     private static final List<String> OFFICIAL_SAMPLE_FIELD_SEQUENCE = List.of(
             "req_time",
             "merchant_id",
@@ -152,9 +176,56 @@ public class AbaPaymentServiceImpl implements AbaPaymentService {
     private final AbaQrPaymentRepository abaQrPaymentRepository;
     private final PaymentTransactionRepository paymentTransactionRepository;
     private final ObjectMapper objectMapper;
+    private final StoreSettingService storeSettingService;
+
+    @Autowired
+    public AbaPaymentServiceImpl(
+            AbaPaywayProperties abaPaywayProperties,
+            AbaPaywayClient abaPaywayClient,
+            AbaSignatureService abaSignatureService,
+            AbaPaymentStatusMapper abaPaymentStatusMapper,
+            AbaQrPaymentRepository abaQrPaymentRepository,
+            PaymentTransactionRepository paymentTransactionRepository,
+            ObjectMapper objectMapper,
+            StoreSettingService storeSettingService
+    ) {
+        this.abaPaywayProperties = abaPaywayProperties;
+        this.abaPaywayClient = abaPaywayClient;
+        this.abaSignatureService = abaSignatureService;
+        this.abaPaymentStatusMapper = abaPaymentStatusMapper;
+        this.abaQrPaymentRepository = abaQrPaymentRepository;
+        this.paymentTransactionRepository = paymentTransactionRepository;
+        this.objectMapper = objectMapper;
+        this.storeSettingService = storeSettingService;
+    }
+
+    public AbaPaymentServiceImpl(
+            AbaPaywayProperties abaPaywayProperties,
+            AbaPaywayClient abaPaywayClient,
+            AbaSignatureService abaSignatureService,
+            AbaPaymentStatusMapper abaPaymentStatusMapper,
+            AbaQrPaymentRepository abaQrPaymentRepository,
+            PaymentTransactionRepository paymentTransactionRepository,
+            ObjectMapper objectMapper
+    ) {
+        this(
+                abaPaywayProperties,
+                abaPaywayClient,
+                abaSignatureService,
+                abaPaymentStatusMapper,
+                abaQrPaymentRepository,
+                paymentTransactionRepository,
+                objectMapper,
+                null
+        );
+    }
 
     @Override
     public AbaQrResponse createQr(AbaQrRequest request, String actorEmail) {
+        if (abaPaywayProperties.isMockMode()) {
+            return createMockQr(request);
+        }
+
         ensureSandboxCredentialsConfigured();
         ensureApiUrlConfigured();
 
@@ -293,6 +364,10 @@ public class AbaPaymentServiceImpl implements AbaPaymentService {
 
     @Override
     public AbaPaymentStatusResponse getStatus(String transactionId) {
+        if (abaPaywayProperties.isMockMode()) {
+            return getMockStatus(transactionId);
+        }
+
         ensureSandboxCredentialsConfigured();
         String normalizedTransactionId = requireText(transactionId, "Transaction ID");
         Optional<AbaQrPayment> localByAbaTxn = abaQrPaymentRepository
@@ -437,12 +512,248 @@ public class AbaPaymentServiceImpl implements AbaPaymentService {
     }
 
     @Override
+    public AbaPaymentStatusResponse simulateMockPayment(String transactionId, String targetStatus) {
+        if (!abaPaywayProperties.isMockMode()) {
+            throw new BadRequestException("Mock payment simulation is only available when ABA_PAYWAY_MODE=mock.");
+        }
+        String normalizedTransactionId = requireText(transactionId, "Transaction ID");
+        AbaQrPayment record = findLocalRecord(normalizedTransactionId)
+                .orElseThrow(() -> new BadRequestException("Mock ABA QR transaction not found: " + normalizedTransactionId));
+
+        PaymentStatus nextStatus = parseMockTargetStatus(targetStatus);
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime verifiedAt = nextStatus == PaymentStatus.PAID ? now : null;
+        String mockPayload = toJson(Map.of(
+                "mode", "mock",
+                "tran_id", record.getAbaTransactionId(),
+                "merchant_ref_no", record.getMerchantRefNo(),
+                "payment_status", nextStatus.name(),
+                "amount", record.getAmount(),
+                "currency", record.getCurrency(),
+                "simulated_at", now.toString()
+        ));
+
+        record.setPaymentStatus(nextStatus);
+        record.setLatestStatusPayload(mockPayload);
+        if (verifiedAt != null) {
+            record.setVerifiedAt(verifiedAt);
+        }
+        abaQrPaymentRepository.save(record);
+        updatePaymentTransactionFromAbaStatus(
+                record.getAbaTransactionId(),
+                record.getMerchantRefNo(),
+                nextStatus,
+                mockPayload,
+                verifiedAt,
+                verifiedAt
+        );
+
+        boolean paid = nextStatus == PaymentStatus.PAID;
+        return AbaPaymentStatusResponse.builder()
+                .success(true)
+                .mode("mock")
+                .message(paid ? "Mock ABA payment confirmed as PAID." : "Mock ABA payment updated to " + nextStatus.name() + ".")
+                .provider(PROVIDER)
+                .transactionId(record.getAbaTransactionId())
+                .merchantRefNo(record.getMerchantRefNo())
+                .paymentStatus(nextStatus.name())
+                .amount(record.getAmount())
+                .currency(record.getCurrency())
+                .paidAt(verifiedAt)
+                .verifiedAt(verifiedAt)
+                .paid(paid)
+                .build();
+    }
+
+    private AbaQrResponse createMockQr(AbaQrRequest request) {
+        BigDecimal amount = normalizePositiveAmount(request.getAmount(), "Amount").setScale(2, RoundingMode.HALF_UP);
+        String currency = normalizeCurrencyAndValidate(request.getCurrency());
+        String orderNumber = normalizeNullableText(request.getOrderNumber());
+        String merchantRefNo = resolveMerchantRefNo(request.getMerchantRefNo(), orderNumber);
+        String transactionId = "MOCK" + resolveTransactionId(orderNumber, merchantRefNo);
+        if (transactionId.length() > MAX_TRAN_ID_LENGTH) {
+            transactionId = transactionId.substring(0, MAX_TRAN_ID_LENGTH);
+        }
+
+        int qrLifetime = abaPaywayProperties.normalizedQrLifetime();
+        LocalDateTime expiresAt = LocalDateTime.now().plusMinutes(qrLifetime);
+
+        KhqrPayloadGenerator.GeneratedKhqr generatedStoreKhqr = null;
+        if (storeSettingService != null) {
+            try {
+                StoreSettingResponse storeSettings = storeSettingService.getSettings();
+                if (storeSettings != null) {
+                    String merchantName = firstNonBlank(storeSettings.getKhqrMerchantName(), storeSettings.getShopName(), "BrownPOS Cafe");
+                    String merchantCity = firstNonBlank(storeSettings.getKhqrMerchantCity(), "Phnom Penh");
+                    generatedStoreKhqr = KhqrPayloadGenerator.generateWithDetails(
+                            storeSettings.getKhqrStaticPayload(),
+                            storeSettings.getKhqrAccountId(),
+                            merchantName,
+                            merchantCity,
+                            amount,
+                            currency,
+                            storeSettings.getExchangeRateKhr(),
+                            merchantRefNo
+                    );
+                }
+            } catch (Exception ex) {
+                log.warn("Could not generate store KHQR payload, falling back to local simulator QR: {}", ex.getMessage());
+            }
+        }
+
+        boolean usingRealStoreKhqr = generatedStoreKhqr != null && StringUtils.hasText(generatedStoreKhqr.qrText());
+        String qrText;
+        if (usingRealStoreKhqr) {
+            qrText = generatedStoreKhqr.qrText();
+        } else {
+            String mockBody = "00020101021229300012abapay.mock0110BROWNPOS520458125303"
+                    + ("KHR".equals(currency) ? "116" : "840")
+                    + "54" + String.format("%02d", amount.toPlainString().length()) + amount.toPlainString()
+                    + "5802KH5908BrownPOS6010Phnom Penh62" + String.format("%02d", transactionId.length() + 4) + "01"
+                    + String.format("%02d", transactionId.length()) + transactionId + "6304";
+            qrText = mockBody + KhqrPayloadGenerator.computeCrc16CcittFalse(mockBody);
+        }
+        String qrImageUrl = buildMockQrSvgDataUri(transactionId, amount, currency);
+
+        upsertAbaQrPayment(
+                merchantRefNo,
+                transactionId,
+                firstNonBlank(orderNumber, merchantRefNo),
+                amount,
+                currency,
+                qrText,
+                PaymentStatus.PENDING,
+                expiresAt,
+                toJson(Map.of(
+                        "mode", usingRealStoreKhqr ? "khqr_direct" : "mock",
+                        "tran_id", transactionId,
+                        "status", "PENDING"
+                )),
+                null,
+                null
+        );
+
+        return AbaQrResponse.builder()
+                .success(true)
+                .mode(usingRealStoreKhqr ? "khqr_direct" : "mock")
+                .message(usingRealStoreKhqr
+                        ? "Real KHQR ready — customer can scan with ABA Mobile or Bakong. Confirm payment after receiving bank notification."
+                        : "Mock ABA QR generated (configure your Bakong ID or ABA QR in Store Settings to scan with real ABA Mobile).")
+                .provider(PROVIDER)
+                .transactionId(transactionId)
+                .merchantRefNo(merchantRefNo)
+                .qrText(qrText)
+                .qrImageUrl(qrImageUrl)
+                .amount(amount)
+                .currency(currency)
+                .paymentStatus(PaymentStatus.PENDING.name())
+                .expiresAt(expiresAt)
+                .build();
+    }
+
+    private AbaPaymentStatusResponse getMockStatus(String transactionId) {
+        String normalizedTransactionId = requireText(transactionId, "Transaction ID");
+        AbaQrPayment record = findLocalRecord(normalizedTransactionId)
+                .orElseThrow(() -> new BadRequestException("Mock ABA QR transaction not found: " + normalizedTransactionId));
+
+        PaymentStatus status = record.getPaymentStatus() != null ? record.getPaymentStatus() : PaymentStatus.PENDING;
+        if (status == PaymentStatus.PENDING && record.getExpiresAt() != null && record.getExpiresAt().isBefore(LocalDateTime.now())) {
+            status = PaymentStatus.EXPIRED;
+            record.setPaymentStatus(status);
+            abaQrPaymentRepository.save(record);
+        }
+
+        boolean paid = status == PaymentStatus.PAID;
+        return AbaPaymentStatusResponse.builder()
+                .success(true)
+                .mode("mock")
+                .message(paid ? "Mock ABA payment is PAID." : "Mock ABA payment status: " + status.name())
+                .provider(PROVIDER)
+                .transactionId(record.getAbaTransactionId())
+                .merchantRefNo(record.getMerchantRefNo())
+                .paymentStatus(status.name())
+                .amount(record.getAmount())
+                .currency(StringUtils.hasText(record.getCurrency()) ? record.getCurrency() : "USD")
+                .paidAt(record.getVerifiedAt())
+                .verifiedAt(record.getVerifiedAt())
+                .paid(paid)
+                .build();
+    }
+
+    private Optional<AbaQrPayment> findLocalRecord(String identifier) {
+        Optional<AbaQrPayment> byTxn = abaQrPaymentRepository.findFirstByAbaTransactionIdOrderByCreatedAtDesc(identifier);
+        if (byTxn.isPresent()) {
+            return byTxn;
+        }
+        return abaQrPaymentRepository.findFirstByMerchantRefNoOrderByCreatedAtDesc(identifier);
+    }
+
+    private PaymentStatus parseMockTargetStatus(String targetStatus) {
+        if (!StringUtils.hasText(targetStatus)) {
+            return PaymentStatus.PAID;
+        }
+        try {
+            return PaymentStatus.valueOf(targetStatus.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException ex) {
+            throw new BadRequestException("Invalid mock payment status: " + targetStatus);
+        }
+    }
+
+    private String buildMockQrSvgDataUri(String transactionId, BigDecimal amount, String currency) {
+        StringBuilder modules = new StringBuilder();
+        int grid = 21;
+        int cell = 8;
+        int offset = 26;
+        int seed = transactionId.hashCode();
+
+        for (int r = 0; r < grid; r++) {
+            for (int c = 0; c < grid; c++) {
+                boolean inTopLeft = r < 7 && c < 7;
+                boolean inTopRight = r < 7 && c >= grid - 7;
+                boolean inBottomLeft = r >= grid - 7 && c < 7;
+                boolean fill;
+                if (inTopLeft || inTopRight || inBottomLeft) {
+                    int lr = inBottomLeft ? r - (grid - 7) : r;
+                    int lc = inTopRight ? c - (grid - 7) : c;
+                    fill = lr == 0 || lr == 6 || lc == 0 || lc == 6 || (lr >= 2 && lr <= 4 && lc >= 2 && lc <= 4);
+                } else {
+                    int h = Math.abs((r * 31 + c * 17 + seed) ^ (r * c * 13));
+                    fill = (h % 3 == 0);
+                }
+                if (fill) {
+                    modules.append("<rect x=\"").append(offset + c * cell)
+                            .append("\" y=\"").append(offset + 28 + r * cell)
+                            .append("\" width=\"").append(cell)
+                            .append("\" height=\"").append(cell)
+                            .append("\" fill=\"#003B5C\"/>");
+                }
+            }
+        }
+
+        String safeLabel = amount.toPlainString() + " " + currency;
+        String svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"220\" height=\"268\" viewBox=\"0 0 220 268\">"
+                + "<rect width=\"220\" height=\"268\" rx=\"14\" fill=\"#ffffff\" stroke=\"#005A8D\" stroke-width=\"2\"/>"
+                + "<rect width=\"220\" height=\"40\" rx=\"12\" fill=\"#005A8D\"/>"
+                + "<text x=\"110\" y=\"25\" font-family=\"Arial,sans-serif\" font-size=\"13\" font-weight=\"bold\" fill=\"#ffffff\" text-anchor=\"middle\">ABA PAYWAY (MOCK)</text>"
+                + modules
+                + "<text x=\"110\" y=\"238\" font-family=\"Arial,sans-serif\" font-size=\"14\" font-weight=\"bold\" fill=\"#111827\" text-anchor=\"middle\">" + safeLabel + "</text>"
+                + "<text x=\"110\" y=\"256\" font-family=\"monospace\" font-size=\"10\" fill=\"#6B7280\" text-anchor=\"middle\">" + transactionId + "</text>"
+                + "</svg>";
+        return "data:image/svg+xml;base64," + Base64.getEncoder().encodeToString(svg.getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Override
     public AbaCallbackResponse handleCallback(Map<String, Object> payload, String callbackSignature) {
+        return handleCallback(payload, null, callbackSignature);
+    }
+
+    @Override
+    public AbaCallbackResponse handleCallback(Map<String, Object> payload, String rawBody, String callbackSignature) {
         if (payload == null || payload.isEmpty()) {
             throw new BadRequestException("Empty callback payload.");
         }
 
-        ensureCallbackSignatureAccepted(payload, callbackSignature);
+        ensureCallbackSignatureAccepted(payload, rawBody, callbackSignature);
 
         String transactionId = firstNonBlank(
                 asText(payload.get("tran_id")),
@@ -555,7 +866,7 @@ public class AbaPaymentServiceImpl implements AbaPaymentService {
         } else if ("raw-bigdecimal".equals(amountMode)) {
             amountForPayload = amount;
         } else {
-            amountForPayload = amount.setScale(2, RoundingMode.HALF_UP).stripTrailingZeros();
+            amountForPayload = trimTrailingZerosSafely(amount);
         }
         return new AmountPayload(amountForPayload);
     }
@@ -588,7 +899,16 @@ public class AbaPaymentServiceImpl implements AbaPaymentService {
         if ("fixed-2".equals(mode)) {
             return amount.setScale(2, RoundingMode.HALF_UP);
         }
-        return amount.setScale(2, RoundingMode.HALF_UP).stripTrailingZeros();
+        return trimTrailingZerosSafely(amount);
+    }
+
+    private BigDecimal trimTrailingZerosSafely(BigDecimal amount) {
+        BigDecimal stripped = amount.setScale(2, RoundingMode.HALF_UP).stripTrailingZeros();
+        // Prevent scientific notation (e.g., 10.00 -> 1E+1) when scale becomes negative.
+        if (stripped.scale() < 0) {
+            return stripped.setScale(0, RoundingMode.UNNECESSARY);
+        }
+        return stripped;
     }
 
     private LocalDateTime parsePaywayDateTime(String value) {
@@ -664,7 +984,7 @@ public class AbaPaymentServiceImpl implements AbaPaymentService {
         return normalized;
     }
 
-    private void ensureCallbackSignatureAccepted(Map<String, Object> payload, String callbackSignature) {
+    private void ensureCallbackSignatureAccepted(Map<String, Object> payload, String rawBody, String callbackSignature) {
         if (!abaPaywayProperties.hasRequiredCredentials()) {
             throw new BadRequestException(NOT_CONFIGURED_MESSAGE);
         }
@@ -674,11 +994,9 @@ public class AbaPaymentServiceImpl implements AbaPaymentService {
         if (!StringUtils.hasText(callbackSignature)) {
             return;
         }
-        boolean valid = abaSignatureService.verifyCallbackSignature(
-                payload,
-                abaPaywayProperties.normalizedPublicKey(),
-                callbackSignature
-        );
+        String secretKey = abaPaywayProperties.normalizedPublicKey();
+        boolean valid = abaSignatureService.verifyCallbackSignature(payload, secretKey, callbackSignature)
+                || abaSignatureService.verifyRawCallbackSignature(rawBody, secretKey, callbackSignature);
         if (!valid) {
             throw new UnauthorizedException("Invalid callback signature.");
         }
@@ -710,11 +1028,10 @@ public class AbaPaymentServiceImpl implements AbaPaymentService {
     }
 
     private List<String> resolveQrHashFieldSequence(Map<String, Object> payload) {
-        if (QR_REQUEST_MODE_OFFICIAL_SAMPLE.equals(abaPaywayProperties.normalizedQrRequestMode())) {
-            return buildSequenceFromTemplate(payload, OFFICIAL_SAMPLE_FIELD_SEQUENCE);
-        }
-
         String strategy = abaPaywayProperties.normalizedQrHashStrategy();
+        if (QR_HASH_STRATEGY_OFFICIAL_QR_ORDER.equals(strategy)) {
+            return buildSequenceFromTemplate(payload, OFFICIAL_QR_HASH_FIELD_SEQUENCE);
+        }
         if (QR_HASH_STRATEGY_CURRENT_ORDER.equals(strategy)) {
             return buildSequenceFromTemplate(payload, CURRENT_HASH_FIELD_SEQUENCE);
         }
@@ -726,6 +1043,9 @@ public class AbaPaymentServiceImpl implements AbaPaymentService {
         }
         if (QR_HASH_STRATEGY_ALPHABETICAL_ORDER.equals(strategy)) {
             return buildAlphabeticalOrderSequence(payload);
+        }
+        if (QR_REQUEST_MODE_OFFICIAL_SAMPLE.equals(abaPaywayProperties.normalizedQrRequestMode())) {
+            return buildSequenceFromTemplate(payload, OFFICIAL_SAMPLE_FIELD_SEQUENCE);
         }
         return buildPostedOrderSequence(payload);
     }
@@ -1068,6 +1388,9 @@ public class AbaPaymentServiceImpl implements AbaPaymentService {
     private String canonicalValueText(Object value) {
         if (value == null) {
             return "";
+        }
+        if (value instanceof BigDecimal decimalValue) {
+            return decimalValue.toPlainString();
         }
         if (value instanceof Number || value instanceof Boolean || value instanceof CharSequence) {
             return String.valueOf(value);

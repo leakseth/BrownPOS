@@ -1,40 +1,60 @@
-import { useEffect, useMemo, useState } from "react";
-import { Plus, Search, ShoppingCart, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowDown, CloudUpload, Monitor, PauseCircle, ShoppingBag, UserRound, Wallet, WifiOff } from "lucide-react";
 import { productApi } from "../api/productApi";
 import { categoryApi } from "../api/categoryApi";
 import { customerApi } from "../api/customerApi";
 import { abaPaymentApi } from "../api/abaPaymentApi";
+import { heldOrderApi } from "../api/heldOrderApi";
+import { modifierApi } from "../api/modifierApi";
 import { saleApi } from "../api/saleApi";
 import { cashSessionApi } from "../api/cashSessionApi";
 import { storeSettingApi } from "../api/storeSettingApi";
+import { useAuth } from "../context/AuthContext";
+import { useStoreSettings } from "../context/StoreSettingsContext";
+import { useToast } from "../context/ToastContext";
 import Button from "../components/Button";
-import EmptyState from "../components/EmptyState";
 import ErrorMessage from "../components/ErrorMessage";
-import FilterCard from "../components/FilterCard";
-import Input from "../components/Input";
 import Loading from "../components/Loading";
-import PageHeader from "../components/PageHeader";
-import Select from "../components/Select";
-import StatusBadge from "../components/StatusBadge";
 import Receipt from "../components/Receipt";
-import { formatCurrency } from "../utils/format";
+import Select from "../components/Select";
+import ProductCatalogPanel from "../components/pos/ProductCatalogPanel";
+import CartSummaryPanel from "../components/pos/CartSummaryPanel";
+import PaymentPanel from "../components/pos/PaymentPanel";
+import AbaQrPaymentModal from "../components/pos/AbaQrPaymentModal";
+import HeldOrdersModal from "../components/pos/HeldOrdersModal";
+import PendingOfflineOrdersModal from "../components/pos/PendingOfflineOrdersModal";
+import ProductCustomizeModal from "../components/pos/ProductCustomizeModal";
+import { publishCustomerDisplayState } from "../utils/customerDisplayChannel";
+import { generateStoreKhqr, hasRealKhqrConfigured } from "../utils/khqr";
+import {
+  enqueueOfflineSale,
+  getPendingOfflineSales,
+  loadOfflineCache,
+  removePendingOfflineSale,
+  saveOfflineCache
+} from "../utils/offlineStore";
+import { syncPendingOfflineSales } from "../utils/offlineSync";
 import { getErrorMessage } from "../utils/error";
-import { formatPaymentMethod, formatPaymentStatus } from "../utils/formatters";
+import { formatCurrency, formatKhrEquivalent } from "../utils/format";
 import { normalizePageResponse } from "../utils/pageResponse";
 
 const PRODUCT_PAGE_SIZE = 18;
 const CUSTOMER_PAGE_SIZE = 20;
 
+const ABA_PAYWAY_SANDBOX_UI_ENABLED =
+  String(import.meta.env.VITE_ENABLE_ABA_PAYWAY_QR || "").toLowerCase() === "true";
+const SANDBOX_POLLING_INTERVAL_MS = 4000;
+
 const paymentMethodOptions = [
   { value: "CASH", label: "Cash" },
   { value: "CARD", label: "Card" },
   { value: "ABA_QR_MANUAL", label: "ABA QR Manual" },
+  ...(ABA_PAYWAY_SANDBOX_UI_ENABLED
+    ? [{ value: "ABA_PAYWAY_SANDBOX", label: "ABA PayWay QR" }]
+    : []),
   { value: "E_WALLET", label: "E-Wallet" },
   { value: "OTHER", label: "Other" }
 ];
-
-const ABA_PAYWAY_SANDBOX_UI_ENABLED = false;
-const SANDBOX_POLLING_INTERVAL_MS = 4000;
 
 function isAbaManualMethod(method) {
   return method === "ABA_QR_MANUAL";
@@ -63,6 +83,24 @@ function fromCents(cents) {
   return cents / 100;
 }
 
+function isNetworkError(error) {
+  if (typeof navigator !== "undefined" && !navigator.onLine) {
+    return true;
+  }
+  if (error?.message === "OFFLINE") {
+    return true;
+  }
+  return Boolean(error?.isAxiosError && !error?.response);
+}
+
+function buildCartLineKey(productId, modifierOptionIds = []) {
+  const sorted = [...(modifierOptionIds || [])]
+    .map(Number)
+    .filter((id) => Number.isFinite(id))
+    .sort((a, b) => a - b);
+  return `${Number(productId)}|${sorted.join(",")}`;
+}
+
 function sanitizeAbaError(error, fallbackMessage) {
   const technicalPattern =
     /(exception|stack trace|traceback|sql|jdbc|constraint|syntax error|internal server error|axioserror|java\.|org\.)/i;
@@ -87,14 +125,16 @@ function sanitizeAbaError(error, fallbackMessage) {
   return rawMessage;
 }
 
-function newPaymentLine() {
+function newPaymentLine(initialAmount = "") {
   return {
     id: Date.now() + Math.random(),
     method: "CASH",
-    amount: "",
+    amount: initialAmount,
+    amountManuallyEdited: false,
     referenceNumber: "",
     confirmed: false,
     sandboxTransactionId: "",
+    sandboxMode: "",
     sandboxStatus: "",
     sandboxQrText: "",
     sandboxQrImageUrl: "",
@@ -102,7 +142,8 @@ function newPaymentLine() {
     sandboxExpiresAt: "",
     sandboxLastCheckedAt: "",
     generatingQr: false,
-    checkingStatus: false
+    checkingStatus: false,
+    simulatingPaid: false
   };
 }
 
@@ -110,6 +151,7 @@ function resetSandboxFields(line) {
   return {
     ...line,
     sandboxTransactionId: "",
+    sandboxMode: "",
     sandboxStatus: "",
     sandboxQrText: "",
     sandboxQrImageUrl: "",
@@ -117,16 +159,30 @@ function resetSandboxFields(line) {
     sandboxExpiresAt: "",
     sandboxLastCheckedAt: "",
     generatingQr: false,
-    checkingStatus: false
+    checkingStatus: false,
+    simulatingPaid: false
   };
 }
 
 function POSPage() {
+  const { user } = useAuth();
+  const { settings: contextStoreSettings } = useStoreSettings();
+  const toast = useToast();
+
+  const [isOffline, setIsOffline] = useState(() =>
+    typeof navigator !== "undefined" ? !navigator.onLine : false
+  );
+  const [pendingOfflineSales, setPendingOfflineSales] = useState([]);
+  const [showOfflineQueueModal, setShowOfflineQueueModal] = useState(false);
+  const [syncingOffline, setSyncingOffline] = useState(false);
+
   const [products, setProducts] = useState([]);
   const [productPage, setProductPage] = useState(0);
   const [hasMoreProducts, setHasMoreProducts] = useState(true);
 
   const [categories, setCategories] = useState([]);
+  const [modifierGroups, setModifierGroups] = useState([]);
+  const [customizingProduct, setCustomizingProduct] = useState(null);
   const [categoryFilter, setCategoryFilter] = useState("");
   const [productKeyword, setProductKeyword] = useState("");
 
@@ -135,9 +191,21 @@ function POSPage() {
   const [selectedCustomerId, setSelectedCustomerId] = useState("");
 
   const [cart, setCart] = useState([]);
+  const [orderType, setOrderType] = useState("TAKEAWAY");
+  const [tableNumber, setTableNumber] = useState("");
+  const [orderNote, setOrderNote] = useState("");
   const [taxRate, setTaxRate] = useState("0");
+  const [discountType, setDiscountType] = useState("FIXED");
   const [discountAmount, setDiscountAmount] = useState("0");
   const [payments, setPayments] = useState([newPaymentLine()]);
+  const [activeAbaModalLineId, setActiveAbaModalLineId] = useState(null);
+
+  const [heldOrders, setHeldOrders] = useState([]);
+  const [activeHeldOrder, setActiveHeldOrder] = useState(null);
+  const [showHeldModal, setShowHeldModal] = useState(false);
+  const [loadingHeldOrders, setLoadingHeldOrders] = useState(false);
+  const [holdingOrder, setHoldingOrder] = useState(false);
+  const [deletingHeldOrderId, setDeletingHeldOrderId] = useState(null);
 
   const [currentSession, setCurrentSession] = useState(null);
   const [cashSessionRequired, setCashSessionRequired] = useState(false);
@@ -154,18 +222,50 @@ function POSPage() {
   const [paymentError, setPaymentError] = useState("");
   const [receiptSale, setReceiptSale] = useState(null);
 
-  const categoryOptions = useMemo(
-    () =>
-      categories.map((category) => ({
-        value: String(category.id),
-        label: category.name
-      })),
-    [categories]
-  );
+  const isFirstSearchEffect = useRef(true);
+  const cartSectionRef = useRef(null);
+  const resolvedStoreSettings = storeSettings || contextStoreSettings;
+  const currencyCode = resolvedStoreSettings?.currency || "USD";
+  const exchangeRateKhr = resolvedStoreSettings?.exchangeRateKhr || 4100;
 
   useEffect(() => {
     initializePage();
   }, []);
+
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOffline(false);
+      toast.info("Connection restored. Syncing queued offline orders...", "Back Online");
+      handleSyncOfflineSales({ silentIfEmpty: true });
+    };
+    const handleOffline = () => {
+      setIsOffline(true);
+      toast.info(
+        "You are offline. Cash, Card & ABA Manual orders will save locally and sync automatically.",
+        "Offline Mode Active"
+      );
+    };
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, []);
+
+  // Live debounced product search & instant category filter
+  useEffect(() => {
+    if (isFirstSearchEffect.current) {
+      isFirstSearchEffect.current = false;
+      return undefined;
+    }
+
+    const timer = window.setTimeout(() => {
+      fetchProducts({ reset: true, keywordOverride: productKeyword, categoryOverride: categoryFilter });
+    }, 220);
+
+    return () => window.clearTimeout(timer);
+  }, [productKeyword, categoryFilter]);
 
   useEffect(() => {
     const pendingSandboxLineIds = payments
@@ -190,6 +290,59 @@ function POSPage() {
     return () => window.clearInterval(timer);
   }, [payments]);
 
+  const refreshPendingOfflineSales = async () => {
+    const list = await getPendingOfflineSales();
+    setPendingOfflineSales(list);
+    return list;
+  };
+
+  const handleSyncOfflineSales = async ({ silentIfEmpty = false } = {}) => {
+    if (syncingOffline) {
+      return;
+    }
+    const currentQueue = await getPendingOfflineSales();
+    if (!currentQueue.length) {
+      setPendingOfflineSales([]);
+      if (!silentIfEmpty) {
+        toast.info("All offline orders are already synced.");
+      }
+      return;
+    }
+    setSyncingOffline(true);
+    try {
+      const result = await syncPendingOfflineSales();
+      setPendingOfflineSales(result.remaining || []);
+      if (result.syncedCount > 0) {
+        toast.success(
+          `Synced ${result.syncedCount} offline ${result.syncedCount === 1 ? "order" : "orders"} to server.`,
+          "Offline Sync Complete"
+        );
+        await Promise.all([
+          fetchProducts({ reset: true }),
+          loadCurrentCashSession(),
+          loadHeldOrders()
+        ]);
+      }
+      if (result.failedCount > 0) {
+        toast.error(
+          `${result.failedCount} offline order(s) could not sync yet. Open Sync Queue to review.`,
+          "Sync Needs Review"
+        );
+      }
+    } finally {
+      setSyncingOffline(false);
+    }
+  };
+
+  const handleDiscardOfflineSale = async (entry) => {
+    if (!entry?.localId) {
+      return;
+    }
+    await removePendingOfflineSale(entry.localId);
+    await refreshPendingOfflineSales();
+    toast.info(`Discarded offline order ${entry.localOrderNumber}.`, "Removed");
+  };
+
   const initializePage = async () => {
     setLoading(true);
     setErrorMessage("");
@@ -197,11 +350,18 @@ function POSPage() {
     try {
       await Promise.all([
         loadCategories(),
+        loadModifiers(),
         loadStoreSettings(),
         loadCurrentCashSession(),
-        fetchProducts({ reset: true }),
-        fetchCustomers("")
+        loadHeldOrders(),
+        fetchProducts({ reset: true, keywordOverride: "", categoryOverride: "" }),
+        fetchCustomers(""),
+        refreshPendingOfflineSales()
       ]);
+
+      if (typeof navigator === "undefined" || navigator.onLine) {
+        await handleSyncOfflineSales({ silentIfEmpty: true });
+      }
     } catch (error) {
       setErrorMessage(getErrorMessage(error, "Failed to initialize POS page."));
     } finally {
@@ -210,8 +370,27 @@ function POSPage() {
   };
 
   const loadCategories = async () => {
-    const response = await categoryApi.getAll();
-    setCategories(response.data || []);
+    try {
+      const response = await categoryApi.getAll();
+      const list = response.data || [];
+      setCategories(list);
+      saveOfflineCache("categories", list);
+    } catch {
+      const cached = await loadOfflineCache("categories", []);
+      setCategories(Array.isArray(cached) ? cached : []);
+    }
+  };
+
+  const loadModifiers = async () => {
+    try {
+      const response = await modifierApi.getAll({ status: "ACTIVE" });
+      const list = response.data || [];
+      setModifierGroups(list);
+      saveOfflineCache("modifiers", list);
+    } catch {
+      const cached = await loadOfflineCache("modifiers", []);
+      setModifierGroups(Array.isArray(cached) ? cached : []);
+    }
   };
 
   const loadStoreSettings = async () => {
@@ -219,13 +398,18 @@ function POSPage() {
       const response = await storeSettingApi.getSettings();
       const settings = response.data || null;
       setStoreSettings(settings);
-
+      if (settings) {
+        saveOfflineCache("store_settings", settings);
+      }
       if (settings?.taxRate != null) {
         setTaxRate(String(settings.taxRate));
       }
     } catch {
-      // Store settings can be ADMIN-only. Keep POS working with defaults.
-      setStoreSettings(null);
+      const cached = await loadOfflineCache("store_settings", null);
+      setStoreSettings(cached);
+      if (cached?.taxRate != null) {
+        setTaxRate(String(cached.taxRate));
+      }
     }
   };
 
@@ -234,23 +418,68 @@ function POSPage() {
       const response = await cashSessionApi.getCurrent();
       setCurrentSession(response.data);
       setCashSessionNotice("");
+      saveOfflineCache("current_session", response.data);
     } catch (error) {
+      if (isNetworkError(error)) {
+        const cached = await loadOfflineCache("current_session", null);
+        setCurrentSession(cached);
+        setCashSessionNotice(cached ? "" : "Offline mode (no cached cash session).");
+        return;
+      }
       setCurrentSession(null);
+      saveOfflineCache("current_session", null);
       if (error?.response?.status === 404 || error?.response?.status === 400) {
-        setCashSessionNotice("No open cash session. Please open a cash session before checkout.");
+        setCashSessionNotice("No open cash session.");
       } else {
-        setCashSessionNotice("Unable to check current cash session. You may still proceed if backend allows.");
+        setCashSessionNotice("Unable to verify cash session.");
       }
     }
+  };
+
+  const loadHeldOrders = async () => {
+    setLoadingHeldOrders(true);
+    try {
+      const response = await heldOrderApi.getAll();
+      setHeldOrders(response.data || []);
+    } catch {
+      setHeldOrders([]);
+    } finally {
+      setLoadingHeldOrders(false);
+    }
+  };
+
+  const filterCachedProducts = (allProducts, keywordValue, categoryValue) => {
+    const q = String(keywordValue || "").trim().toLowerCase();
+    const catId = categoryValue ? Number(categoryValue) : null;
+    return (allProducts || []).filter((product) => {
+      if (String(product.status || "ACTIVE").toUpperCase() !== "ACTIVE") {
+        return false;
+      }
+      if (catId && Number(product.categoryId) !== catId) {
+        return false;
+      }
+      if (!q) {
+        return true;
+      }
+      return (
+        String(product.name || "").toLowerCase().includes(q) ||
+        String(product.sku || "").toLowerCase().includes(q) ||
+        String(product.barcode || "").toLowerCase().includes(q)
+      );
+    });
   };
 
   const fetchProducts = async ({ reset = false, keywordOverride, categoryOverride } = {}) => {
     const targetPage = reset ? 0 : productPage + 1;
     setLoadingProducts(true);
 
+    const keywordValue = keywordOverride ?? productKeyword;
+    const categoryValue = categoryOverride ?? categoryFilter;
+
     try {
-      const keywordValue = keywordOverride ?? productKeyword;
-      const categoryValue = categoryOverride ?? categoryFilter;
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        throw new Error("OFFLINE");
+      }
 
       const response = await productApi.getProducts({
         page: targetPage,
@@ -264,8 +493,32 @@ function POSPage() {
       setProductPage(normalized.page);
       setHasMoreProducts(!normalized.last);
       setProducts((prev) => (reset ? normalized.content : [...prev, ...normalized.content]));
+      setIsOffline(false);
+
+      // Refresh full active catalog cache in IndexedDB on unfiltered reset so offline search has every product.
+      if (reset && !keywordValue.trim() && !categoryValue) {
+        productApi
+          .getAll()
+          .then((allRes) => {
+            if (Array.isArray(allRes.data)) {
+              saveOfflineCache("products", allRes.data);
+            }
+          })
+          .catch(() => {
+            saveOfflineCache("products", normalized.content);
+          });
+      }
     } catch (error) {
-      setErrorMessage(getErrorMessage(error, "Failed to load products."));
+      if (isNetworkError(error)) {
+        setIsOffline(true);
+        const cached = await loadOfflineCache("products", []);
+        const filtered = filterCachedProducts(cached, keywordValue, categoryValue);
+        setProductPage(0);
+        setHasMoreProducts(false);
+        setProducts(filtered);
+      } else {
+        setErrorMessage(getErrorMessage(error, "Failed to load products."));
+      }
     } finally {
       setLoadingProducts(false);
     }
@@ -274,18 +527,60 @@ function POSPage() {
   const fetchCustomers = async (keyword) => {
     setLoadingCustomers(true);
     try {
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        throw new Error("OFFLINE");
+      }
       const response = await customerApi.getCustomers({
         page: 0,
         size: CUSTOMER_PAGE_SIZE,
         keyword: keyword?.trim() || undefined
       });
       const normalized = normalizePageResponse(response.data, 0, CUSTOMER_PAGE_SIZE);
-      setCustomers(normalized.content || []);
+      const list = normalized.content || [];
+      setCustomers(list);
+      if (!keyword?.trim()) {
+        saveOfflineCache("customers", list);
+      }
     } catch (error) {
-      setErrorMessage(getErrorMessage(error, "Failed to load customers."));
+      if (isNetworkError(error)) {
+        const cached = await loadOfflineCache("customers", []);
+        const q = String(keyword || "").trim().toLowerCase();
+        setCustomers(
+          q
+            ? (cached || []).filter(
+                (c) =>
+                  String(c.name || "").toLowerCase().includes(q) ||
+                  String(c.phone || "").toLowerCase().includes(q)
+              )
+            : cached || []
+        );
+      } else {
+        setErrorMessage(getErrorMessage(error, "Failed to load customers."));
+      }
     } finally {
       setLoadingCustomers(false);
     }
+  };
+
+  const cartQuantityByProductId = useMemo(() => {
+    const map = new Map();
+    cart.forEach((item) => {
+      map.set(item.productId, (map.get(item.productId) || 0) + item.quantity);
+    });
+    return map;
+  }, [cart]);
+
+  const getModifiersForProduct = (product) => {
+    if (!product?.categoryId || !modifierGroups.length) {
+      return [];
+    }
+    const catId = Number(product.categoryId);
+    return modifierGroups.filter(
+      (group) =>
+        String(group.status || "ACTIVE").toUpperCase() === "ACTIVE" &&
+        (group.categoryIds || []).some((id) => Number(id) === catId) &&
+        (group.options || []).some((opt) => String(opt.status || "ACTIVE").toUpperCase() === "ACTIVE")
+    );
   };
 
   const filteredCartSubtotalCents = useMemo(() => {
@@ -301,9 +596,16 @@ function POSPage() {
   }, [filteredCartSubtotalCents, taxRate]);
 
   const discountCents = useMemo(() => {
+    if (discountType === "PERCENT") {
+      const pct = Number(discountAmount || 0);
+      if (!Number.isFinite(pct) || pct <= 0) {
+        return 0;
+      }
+      return Math.round((filteredCartSubtotalCents * pct) / 100);
+    }
     const cents = toCents(discountAmount);
     return cents < 0 ? 0 : cents;
-  }, [discountAmount]);
+  }, [discountType, discountAmount, filteredCartSubtotalCents]);
 
   const totalCents = useMemo(() => {
     const gross = filteredCartSubtotalCents + taxCents - discountCents;
@@ -329,47 +631,143 @@ function POSPage() {
   const remainingCents = Math.max(totalCents - totalPaidCents, 0);
   const changeCents = Math.max(totalPaidCents - totalCents, 0);
 
-  const addProductToCart = (product) => {
+  // Auto-fill Payment #1 amount with the order total unless the cashier manually edited it
+  useEffect(() => {
+    setPayments((prev) => {
+      if (prev.length !== 1) {
+        return prev;
+      }
+      const onlyLine = prev[0];
+      if (onlyLine.amountManuallyEdited) {
+        return prev;
+      }
+      const nextAmount = totalCents > 0 ? fromCents(totalCents).toFixed(2) : "";
+      if (onlyLine.amount === nextAmount) {
+        return prev;
+      }
+      const updatedLine =
+        isAbaSandboxMethod(onlyLine.method) && onlyLine.sandboxTransactionId
+          ? { ...resetSandboxFields(onlyLine), confirmed: false, referenceNumber: "", amount: nextAmount }
+          : { ...onlyLine, amount: nextAmount };
+      return [updatedLine];
+    });
+  }, [totalCents]);
+
+  const addConfiguredLineToCart = ({
+    product,
+    quantity = 1,
+    itemNote = "",
+    modifierOptionIds = [],
+    modifiersSummary = "",
+    modifiersPriceDelta = 0,
+    effectiveUnitPrice
+  }) => {
     setErrorMessage("");
     if (product.stockQuantity <= 0) {
-      setErrorMessage(`${product.name} is out of stock.`);
+      toast.error(`${product.name} is out of stock.`, "Out of Stock");
       return;
     }
 
+    const currentTotalForProduct = cartQuantityByProductId.get(product.id) || 0;
+    if (currentTotalForProduct + quantity > product.stockQuantity) {
+      toast.error(
+        `Quantity cannot exceed available stock (${product.stockQuantity}) for ${product.name}.`,
+        "Stock Limit"
+      );
+      return;
+    }
+
+    const lineKey = buildCartLineKey(product.id, modifierOptionIds);
+    const unitPrice =
+      effectiveUnitPrice != null
+        ? Number(effectiveUnitPrice)
+        : Number(product.price || 0) + Number(modifiersPriceDelta || 0);
+
     setCart((prev) => {
-      const existing = prev.find((item) => item.productId === product.id);
+      const existing = prev.find((item) => item.lineKey === lineKey);
       if (!existing) {
         return [
           ...prev,
           {
+            lineKey,
             productId: product.id,
             name: product.name,
             sku: product.sku,
-            price: Number(product.price),
-            quantity: 1,
+            basePrice: Number(product.price || 0),
+            price: Number(unitPrice.toFixed(2)),
+            quantity,
             stockQuantity: product.stockQuantity,
-            reorderLevel: product.reorderLevel ?? 5
+            reorderLevel: product.reorderLevel ?? 5,
+            itemNote: itemNote || "",
+            modifierOptionIds: modifierOptionIds || [],
+            modifiersSummary: modifiersSummary || "",
+            modifiersPriceDelta: Number(modifiersPriceDelta || 0)
           }
         ];
       }
 
-      if (existing.quantity + 1 > existing.stockQuantity) {
-        setErrorMessage(`Quantity cannot exceed stock for ${product.name}.`);
-        return prev;
-      }
-
       return prev.map((item) =>
-        item.productId === product.id ? { ...item, quantity: item.quantity + 1 } : item
+        item.lineKey === lineKey
+          ? {
+              ...item,
+              quantity: item.quantity + quantity,
+              itemNote: itemNote ? itemNote : item.itemNote
+            }
+          : item
       );
     });
   };
 
-  const updateCartQuantity = (productId, delta) => {
+  const addProductToCart = (product) => {
+    setErrorMessage("");
+    if (product.stockQuantity <= 0) {
+      toast.error(`${product.name} is out of stock.`, "Out of Stock");
+      return;
+    }
+
+    const assignedGroups = getModifiersForProduct(product);
+    if (assignedGroups.length > 0) {
+      const currentTotalForProduct = cartQuantityByProductId.get(product.id) || 0;
+      if (currentTotalForProduct >= product.stockQuantity) {
+        toast.error(
+          `Quantity cannot exceed available stock (${product.stockQuantity}) for ${product.name}.`,
+          "Stock Limit"
+        );
+        return;
+      }
+      setCustomizingProduct(product);
+      return;
+    }
+
+    addConfiguredLineToCart({ product, quantity: 1 });
+  };
+
+  const handleQuickAddMatch = () => {
+    const query = productKeyword.trim().toLowerCase();
+    if (!query || !products.length) {
+      return;
+    }
+    const exactMatch = products.find(
+      (item) =>
+        String(item.sku || "").toLowerCase() === query ||
+        String(item.barcode || "").toLowerCase() === query
+    );
+    const target = exactMatch || (products.length === 1 ? products[0] : null);
+    if (target) {
+      addProductToCart(target);
+      toast.info(`Added ${target.name} to cart.`, "Quick Add");
+      if (exactMatch) {
+        setProductKeyword("");
+      }
+    }
+  };
+
+  const updateCartQuantity = (lineKey, delta) => {
     setErrorMessage("");
     setCart((prev) =>
       prev
         .map((item) => {
-          if (item.productId !== productId) {
+          if (item.lineKey !== lineKey) {
             return item;
           }
 
@@ -377,8 +775,11 @@ function POSPage() {
           if (nextQty <= 0) {
             return null;
           }
-          if (nextQty > item.stockQuantity) {
-            setErrorMessage(`Quantity cannot exceed stock for ${item.name}.`);
+          const otherLinesForProduct = prev
+            .filter((other) => other.productId === item.productId && other.lineKey !== lineKey)
+            .reduce((sum, other) => sum + other.quantity, 0);
+          if (otherLinesForProduct + nextQty > item.stockQuantity) {
+            toast.error(`Quantity cannot exceed stock (${item.stockQuantity}) for ${item.name}.`, "Stock Limit");
             return item;
           }
           return { ...item, quantity: nextQty };
@@ -387,16 +788,160 @@ function POSPage() {
     );
   };
 
-  const removeCartItem = (productId) => {
-    setCart((prev) => prev.filter((item) => item.productId !== productId));
+  const removeCartItem = (lineKey) => {
+    setCart((prev) => prev.filter((item) => item.lineKey !== lineKey));
+  };
+
+  const updateCartItemNote = (lineKey, note) => {
+    setCart((prev) =>
+      prev.map((item) => (item.lineKey === lineKey ? { ...item, itemNote: note } : item))
+    );
   };
 
   const clearCart = () => {
     setCart([]);
+    setDiscountType("FIXED");
+    setDiscountAmount("0");
+    setOrderType("TAKEAWAY");
+    setTableNumber("");
+    setOrderNote("");
+    setActiveHeldOrder(null);
+  };
+
+  const holdCurrentOrder = async (customLabel = "") => {
+    if (!cart.length || holdingOrder) {
+      return;
+    }
+    setHoldingOrder(true);
+    setErrorMessage("");
+    try {
+      const payload = {
+        label: customLabel || undefined,
+        orderType,
+        tableNumber: orderType === "DINE_IN" && tableNumber.trim() ? tableNumber.trim() : null,
+        customerId: selectedCustomerId ? Number(selectedCustomerId) : null,
+        taxRate: Number(taxRate || 0),
+        discountType,
+        discountValue: Number(discountAmount || 0),
+        note: orderNote.trim() || null,
+        items: cart.map((item) => ({
+          productId: item.productId,
+          quantity: item.quantity,
+          itemNote: item.itemNote?.trim() || null,
+          modifierOptionIds: item.modifierOptionIds?.length ? item.modifierOptionIds : undefined
+        }))
+      };
+      const response = await heldOrderApi.create(payload);
+      if (activeHeldOrder?.id) {
+        try {
+          await heldOrderApi.remove(activeHeldOrder.id);
+        } catch {
+          // Previous held order may have already been removed.
+        }
+      }
+      clearCart();
+      setPayments([newPaymentLine()]);
+      setSelectedCustomerId("");
+      await loadHeldOrders();
+      toast.success(`Parked "${response?.data?.label || "Order"}" for later.`, "Order Held");
+    } catch (error) {
+      const msg = getErrorMessage(error, "Failed to hold order.");
+      setErrorMessage(msg);
+      toast.error(msg, "Hold Failed");
+    } finally {
+      setHoldingOrder(false);
+    }
+  };
+
+  const resumeHeldOrder = async (heldOrder) => {
+    if (!heldOrder) {
+      return;
+    }
+    let catalogProducts = products;
+    try {
+      const allRes = await productApi.getAll();
+      if (Array.isArray(allRes.data) && allRes.data.length > 0) {
+        catalogProducts = allRes.data;
+      }
+    } catch {
+      // Fall back to loaded products.
+    }
+    const productMap = new Map(catalogProducts.map((p) => [Number(p.id), p]));
+
+    const restoredCart = [];
+    let skippedCount = 0;
+    for (const item of heldOrder.items || []) {
+      const liveProduct = productMap.get(Number(item.productId));
+      const liveStock = liveProduct ? Number(liveProduct.stockQuantity || 0) : Number(item.quantity || 1);
+      if (liveProduct && (liveProduct.status !== "ACTIVE" || liveStock <= 0)) {
+        skippedCount += 1;
+        continue;
+      }
+      const modIds = item.modifierOptionIds || [];
+      const delta = Number(item.modifiersPriceDelta || 0);
+      const base = Number(liveProduct?.price ?? item.price ?? 0);
+      restoredCart.push({
+        lineKey: buildCartLineKey(item.productId, modIds),
+        productId: Number(item.productId),
+        name: liveProduct?.name || item.name,
+        sku: liveProduct?.sku || item.sku || "",
+        basePrice: base,
+        price: Number((base + delta).toFixed(2)),
+        quantity: Math.min(Number(item.quantity || 1), Math.max(liveStock, 1)),
+        stockQuantity: liveStock,
+        reorderLevel: liveProduct?.reorderLevel ?? 5,
+        itemNote: item.itemNote || "",
+        modifierOptionIds: modIds,
+        modifiersSummary: item.modifiersSummary || "",
+        modifiersPriceDelta: delta
+      });
+    }
+
+    setCart(restoredCart);
+    setOrderType(heldOrder.orderType || "TAKEAWAY");
+    setTableNumber(heldOrder.tableNumber || "");
+    setOrderNote(heldOrder.note || "");
+    setSelectedCustomerId(heldOrder.customerId ? String(heldOrder.customerId) : "");
+    setTaxRate(heldOrder.taxRate != null ? String(heldOrder.taxRate) : "0");
+    setDiscountType(heldOrder.discountType || "FIXED");
+    setDiscountAmount(heldOrder.discountValue != null ? String(heldOrder.discountValue) : "0");
+    setActiveHeldOrder({ id: heldOrder.id, label: heldOrder.label });
+    setPayments([newPaymentLine()]);
+    setPaymentError("");
+    setShowHeldModal(false);
+
+    if (skippedCount > 0) {
+      toast.info(
+        `Resumed "${heldOrder.label}". ${skippedCount} out-of-stock item(s) were skipped.`,
+        "Order Resumed"
+      );
+    } else {
+      toast.success(`Resumed "${heldOrder.label}".`, "Order Resumed");
+    }
+  };
+
+  const deleteHeldOrder = async (heldOrder) => {
+    if (!heldOrder?.id || deletingHeldOrderId) {
+      return;
+    }
+    setDeletingHeldOrderId(heldOrder.id);
+    try {
+      await heldOrderApi.remove(heldOrder.id);
+      if (activeHeldOrder?.id === heldOrder.id) {
+        setActiveHeldOrder(null);
+      }
+      await loadHeldOrders();
+      toast.info(`Removed held order "${heldOrder.label}".`, "Held Order Removed");
+    } catch (error) {
+      toast.error(getErrorMessage(error, "Failed to delete held order."), "Delete Failed");
+    } finally {
+      setDeletingHeldOrderId(null);
+    }
   };
 
   const addPaymentLine = () => {
-    setPayments((prev) => [...prev, newPaymentLine()]);
+    const prefill = remainingCents > 0 ? fromCents(remainingCents).toFixed(2) : "";
+    setPayments((prev) => [...prev, newPaymentLine(prefill)]);
   };
 
   const updatePaymentLineState = (lineId, updater) => {
@@ -419,7 +964,16 @@ function POSPage() {
 
         if (field === "method") {
           const nextMethod = value;
-          let nextLine = { ...line, method: nextMethod, amount: line.amount };
+          const otherPaidCents = prev
+            .filter((item) => item.id !== lineId)
+            .reduce((sum, item) => sum + toCents(item.amount), 0);
+          const neededCents = Math.max(totalCents - otherPaidCents, 0);
+          const resolvedAmount =
+            toCents(line.amount) <= 0 && neededCents > 0
+              ? fromCents(neededCents).toFixed(2)
+              : line.amount;
+
+          let nextLine = { ...line, method: nextMethod, amount: resolvedAmount };
 
           if (isAbaManualMethod(nextMethod)) {
             nextLine = resetSandboxFields(nextLine);
@@ -438,6 +992,19 @@ function POSPage() {
           return nextLine;
         }
 
+        if (field === "amount") {
+          const isCleared = String(value ?? "").trim() === "";
+          const base =
+            isAbaSandboxMethod(line.method) && line.sandboxTransactionId
+              ? { ...resetSandboxFields(line), confirmed: false, referenceNumber: "" }
+              : line;
+          return {
+            ...base,
+            amount: value,
+            amountManuallyEdited: !isCleared
+          };
+        }
+
         return { ...line, [field]: value };
       })
     );
@@ -445,6 +1012,9 @@ function POSPage() {
   };
 
   const removePaymentLine = (lineId) => {
+    if (activeAbaModalLineId === lineId) {
+      setActiveAbaModalLineId(null);
+    }
     setPayments((prev) => {
       if (prev.length === 1) {
         return prev;
@@ -492,6 +1062,7 @@ function POSPage() {
         ...line,
         generatingQr: false,
         sandboxTransactionId: data.transactionId || "",
+        sandboxMode: String(data.mode || "").toLowerCase(),
         sandboxStatus: status,
         sandboxQrText: data.qrText || "",
         sandboxQrImageUrl: data.qrImageUrl || "",
@@ -502,12 +1073,82 @@ function POSPage() {
         referenceNumber: resolvedMerchantRefNo || line.referenceNumber || ""
       }));
     } catch (error) {
+      const message = sanitizeAbaError(error, "Failed to generate ABA QR.");
       updatePaymentLineState(lineId, (line) => ({
         ...line,
         generatingQr: false,
-        sandboxMessage: sanitizeAbaError(error, "Failed to generate ABA QR.")
+        sandboxMessage: message
       }));
     }
+  };
+
+  const openAbaQrModal = (lineId) => {
+    const targetLine = payments.find((line) => line.id === lineId);
+    if (!targetLine) {
+      return;
+    }
+    setActiveAbaModalLineId(lineId);
+    if (!targetLine.sandboxTransactionId && !targetLine.generatingQr && toCents(targetLine.amount) > 0) {
+      createAbaSandboxQr(lineId);
+    }
+  };
+
+  const openManualKhqrModal = (lineId) => {
+    const targetLine = payments.find((line) => line.id === lineId);
+    if (!targetLine) {
+      return;
+    }
+    const amount = fromCents(toCents(targetLine.amount));
+    if (amount <= 0) {
+      setPaymentError("Enter a payment amount greater than zero to show KHQR.");
+      return;
+    }
+
+    try {
+      const refCode =
+        String(targetLine.referenceNumber || "").trim() ||
+        `KHQR-${String(Date.now()).slice(-8)}`;
+      const qrText = generateStoreKhqr({
+        settings: resolvedStoreSettings,
+        amount,
+        currency: currencyCode,
+        exchangeRateKhr,
+        billNumber: refCode
+      });
+      if (!qrText) {
+        setPaymentError("Configure your Bakong ID or ABA QR in Store Settings first.");
+        return;
+      }
+
+      updatePaymentLineState(lineId, (line) => ({
+        ...line,
+        sandboxMode: "khqr_manual",
+        sandboxStatus: line.confirmed ? "PAID" : "PENDING",
+        sandboxQrText: qrText,
+        sandboxQrImageUrl: "",
+        sandboxExpiresAt: "",
+        sandboxTransactionId: refCode,
+        referenceNumber: line.referenceNumber || refCode
+      }));
+      setPaymentError("");
+      setActiveAbaModalLineId(lineId);
+    } catch (error) {
+      setPaymentError(error?.message || "Failed to generate store KHQR.");
+    }
+  };
+
+  const confirmManualKhqrPayment = (lineId) => {
+    updatePaymentLineState(lineId, (line) => ({
+      ...line,
+      confirmed: true,
+      sandboxStatus: "PAID",
+      referenceNumber:
+        String(line.referenceNumber || "").trim() ||
+        String(line.sandboxTransactionId || "").trim() ||
+        `KHQR-${String(Date.now()).slice(-8)}`
+    }));
+    setPaymentError("");
+    toast.success("KHQR payment marked as received.", "Payment Confirmed");
   };
 
   const refreshAbaSandboxStatus = async (lineId, { silent = false } = {}) => {
@@ -542,6 +1183,10 @@ function POSPage() {
         confirmed: isPaid,
         referenceNumber: resolvedMerchantRefNo || line.referenceNumber || ""
       }));
+
+      if (isPaid && !targetLine.confirmed) {
+        toast.success("ABA PayWay payment confirmed!", "Payment Received");
+      }
     } catch (error) {
       updatePaymentLineState(lineId, (line) => ({
         ...line,
@@ -551,6 +1196,46 @@ function POSPage() {
       if (!silent) {
         setPaymentError(sanitizeAbaError(error, "Failed to check ABA payment status."));
       }
+    }
+  };
+
+  const simulateMockAbaPaid = async (lineId) => {
+    const targetLine = payments.find((line) => line.id === lineId);
+    if (!targetLine || !targetLine.sandboxTransactionId || targetLine.simulatingPaid) {
+      return;
+    }
+
+    updatePaymentLineState(lineId, (line) => ({
+      ...line,
+      simulatingPaid: true,
+      sandboxMessage: ""
+    }));
+
+    try {
+      const response = await abaPaymentApi.confirmMockAbaPayment(targetLine.sandboxTransactionId, "PAID");
+      const data = response?.data || {};
+      const status = String(data.paymentStatus || "PAID").toUpperCase();
+      const isPaid = status === "PAID" || data.paid === true;
+      const resolvedMerchantRefNo = String(data.merchantRefNo || "").trim();
+
+      updatePaymentLineState(lineId, (line) => ({
+        ...line,
+        simulatingPaid: false,
+        sandboxStatus: status,
+        sandboxMessage: data.message || "Mock ABA payment confirmed as PAID.",
+        sandboxLastCheckedAt: new Date().toISOString(),
+        confirmed: isPaid,
+        referenceNumber: resolvedMerchantRefNo || line.referenceNumber || ""
+      }));
+      setPaymentError("");
+    } catch (error) {
+      const message = sanitizeAbaError(error, "Failed to simulate mock ABA payment.");
+      updatePaymentLineState(lineId, (line) => ({
+        ...line,
+        simulatingPaid: false,
+        sandboxMessage: message
+      }));
+      setPaymentError(message);
     }
   };
 
@@ -564,9 +1249,18 @@ function POSPage() {
     }
 
     for (const item of cart) {
-      if (item.quantity > item.stockQuantity) {
-        return `Item "${item.name}" exceeds available stock.`;
+      const totalRequestedForProduct = cartQuantityByProductId.get(item.productId) || item.quantity;
+      if (totalRequestedForProduct > item.stockQuantity) {
+        return `Item "${item.name}" exceeds available stock (${item.stockQuantity}).`;
       }
+    }
+
+    if (discountType === "PERCENT" && Number(discountAmount || 0) > 100) {
+      return "Percentage discount cannot exceed 100%.";
+    }
+
+    if (discountCents > filteredCartSubtotalCents + taxCents) {
+      return "Discount cannot be greater than subtotal + tax.";
     }
 
     if (payments.length === 0) {
@@ -587,10 +1281,10 @@ function POSPage() {
       }
       if (isAbaSandboxMethod(payment.method)) {
         if (!String(payment.sandboxTransactionId || "").trim()) {
-          return "Generate ABA PayWay sandbox QR before checkout.";
+          return "Generate ABA PayWay QR before checkout.";
         }
         if (String(payment.sandboxStatus || "").toUpperCase() !== "PAID" || !payment.confirmed) {
-          return "ABA PayWay sandbox payment must be PAID before checkout.";
+          return "ABA PayWay payment must be PAID before checkout.";
         }
       }
     }
@@ -610,7 +1304,9 @@ function POSPage() {
     return "";
   };
 
-  const checkoutValidationMessage = checkoutLoading ? "Checkout is being processed. Please wait..." : validateCheckout();
+  const checkoutValidationMessage = checkoutLoading
+    ? "Checkout is being processed. Please wait..."
+    : validateCheckout();
   const checkoutDisabled = checkoutLoading || Boolean(checkoutValidationMessage);
 
   const checkout = async () => {
@@ -626,34 +1322,44 @@ function POSPage() {
     const payload = {
       customerId: selectedCustomerId ? Number(selectedCustomerId) : null,
       cashSessionId: currentSession?.id || null,
+      orderType,
+      tableNumber: orderType === "DINE_IN" && tableNumber.trim() ? tableNumber.trim() : null,
+      note: orderNote.trim() || null,
+      heldOrderId: activeHeldOrder?.id || null,
       items: cart.map((item) => ({
         productId: item.productId,
-        quantity: item.quantity
+        quantity: item.quantity,
+        itemNote: item.itemNote?.trim() || null,
+        modifierOptionIds: item.modifierOptionIds?.length ? item.modifierOptionIds : undefined
       })),
       taxRate: Number(taxRate || 0),
-      discount: fromCents(discountCents),
+      discountType,
+      discount: discountType === "PERCENT" ? Number(discountAmount || 0) : fromCents(discountCents),
       payments: payments.map((payment) => ({
         paymentMethod: toBackendPaymentMethod(payment.method),
         amount: fromCents(toCents(payment.amount)),
         provider: isAbaManualMethod(payment.method) || isAbaSandboxMethod(payment.method) ? "ABA" : undefined,
-        referenceNumber:
-          isAbaManualMethod(payment.method)
-            ? String(payment.referenceNumber || "").trim()
-            : isAbaSandboxMethod(payment.method)
-              ? String(payment.referenceNumber || payment.sandboxTransactionId || "").trim()
-              : undefined,
-        transactionReference:
-          isAbaManualMethod(payment.method)
-            ? String(payment.referenceNumber || "").trim()
-            : isAbaSandboxMethod(payment.method)
-              ? String(payment.referenceNumber || payment.sandboxTransactionId || "").trim()
-              : undefined,
-        externalTransactionId: isAbaSandboxMethod(payment.method) ? String(payment.sandboxTransactionId || "").trim() : undefined,
+        referenceNumber: isAbaManualMethod(payment.method)
+          ? String(payment.referenceNumber || "").trim()
+          : isAbaSandboxMethod(payment.method)
+            ? String(payment.referenceNumber || payment.sandboxTransactionId || "").trim()
+            : undefined,
+        transactionReference: isAbaManualMethod(payment.method)
+          ? String(payment.referenceNumber || "").trim()
+          : isAbaSandboxMethod(payment.method)
+            ? String(payment.referenceNumber || payment.sandboxTransactionId || "").trim()
+            : undefined,
+        externalTransactionId: isAbaSandboxMethod(payment.method)
+          ? String(payment.sandboxTransactionId || "").trim()
+          : undefined,
         qrText: isAbaSandboxMethod(payment.method) ? String(payment.sandboxQrText || "") : undefined,
-        expiresAt: isAbaSandboxMethod(payment.method) && payment.sandboxExpiresAt ? payment.sandboxExpiresAt : undefined,
+        expiresAt:
+          isAbaSandboxMethod(payment.method) && payment.sandboxExpiresAt ? payment.sandboxExpiresAt : undefined,
         paymentStatus:
           isAbaManualMethod(payment.method) || isAbaSandboxMethod(payment.method)
-            ? (String(payment.sandboxStatus || "").toUpperCase() === "PAID" || isAbaManualMethod(payment.method) ? "PAID" : "PENDING")
+            ? String(payment.sandboxStatus || "").toUpperCase() === "PAID" || isAbaManualMethod(payment.method)
+              ? "PAID"
+              : "PENDING"
             : "PAID",
         confirmed:
           isAbaManualMethod(payment.method) || isAbaSandboxMethod(payment.method)
@@ -662,18 +1368,147 @@ function POSPage() {
       }))
     };
 
+    const completeOfflineCheckout = async () => {
+      const hasDynamicAba = payments.some((line) => isAbaSandboxMethod(line.method));
+      if (hasDynamicAba) {
+        const msg =
+          "Dynamic ABA PayWay QR requires internet. Switch to Cash, Card, or ABA QR Manual while offline.";
+        setPaymentError(msg);
+        toast.error(msg, "Internet Required");
+        return;
+      }
+
+      const now = new Date();
+      const yyyymmdd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(
+        now.getDate()
+      ).padStart(2, "0")}`;
+      const existingQueue = await getPendingOfflineSales();
+      const seq = existingQueue.length + 1;
+      const localOrderNumber = `OFF-${yyyymmdd}-${String(seq).padStart(3, "0")}`;
+      const selectedCustomer = customers.find((c) => String(c.id) === String(selectedCustomerId));
+
+      const offlineReceipt = {
+        id: null,
+        offlinePending: true,
+        orderNumber: localOrderNumber,
+        queueNumber: seq,
+        orderType,
+        tableNumber: orderType === "DINE_IN" && tableNumber.trim() ? tableNumber.trim() : null,
+        note: orderNote.trim() || null,
+        customerName: selectedCustomer?.name || "Walk-in Customer",
+        cashierName: user?.name || currentSession?.cashierName || "Cashier",
+        subtotal: fromCents(filteredCartSubtotalCents),
+        tax: fromCents(taxCents),
+        discount: fromCents(discountCents),
+        total: fromCents(totalCents),
+        paidAmount: fromCents(totalPaidCents),
+        changeAmount: fromCents(changeCents),
+        refundedTotal: 0,
+        status: "COMPLETED",
+        paymentMethod: payload.payments[0]?.paymentMethod || "CASH",
+        saleDate: now.toISOString(),
+        items: cart.map((item, idx) => ({
+          id: `offline-${idx}`,
+          productId: item.productId,
+          productName: item.name,
+          price: item.price,
+          quantity: item.quantity,
+          lineTotal: Number((item.price * item.quantity).toFixed(2)),
+          itemNote: item.itemNote || null,
+          modifiersSummary: item.modifiersSummary || null
+        })),
+        paymentTransactions: payload.payments.map((p, idx) => ({
+          id: `offline-pay-${idx}`,
+          paymentMethod: p.paymentMethod,
+          amount: p.amount,
+          receivedAmount: p.amount,
+          changeAmount: idx === 0 && p.paymentMethod === "CASH" ? fromCents(changeCents) : 0,
+          provider: p.provider || null,
+          referenceNumber: p.referenceNumber || null,
+          paymentStatus: "PAID",
+          status: "SUCCESS"
+        }))
+      };
+
+      await enqueueOfflineSale({
+        localOrderNumber,
+        payload,
+        receiptPreview: offlineReceipt
+      });
+
+      // Decrement cached & visible product stock locally so offline cashier won't oversell.
+      const deductedByProduct = new Map();
+      cart.forEach((item) => {
+        deductedByProduct.set(
+          item.productId,
+          (deductedByProduct.get(item.productId) || 0) + item.quantity
+        );
+      });
+      setProducts((prev) =>
+        prev.map((p) => {
+          const used = deductedByProduct.get(p.id) || 0;
+          return used > 0 ? { ...p, stockQuantity: Math.max((p.stockQuantity || 0) - used, 0) } : p;
+        })
+      );
+      const cachedProducts = await loadOfflineCache("products", []);
+      if (Array.isArray(cachedProducts) && cachedProducts.length) {
+        await saveOfflineCache(
+          "products",
+          cachedProducts.map((p) => {
+            const used = deductedByProduct.get(p.id) || 0;
+            return used > 0 ? { ...p, stockQuantity: Math.max((p.stockQuantity || 0) - used, 0) } : p;
+          })
+        );
+      }
+
+      await refreshPendingOfflineSales();
+      setActiveAbaModalLineId(null);
+      setReceiptSale(offlineReceipt);
+      clearCart();
+      setPayments([newPaymentLine()]);
+      setSelectedCustomerId("");
+      setCustomerKeyword("");
+      toast.info(
+        `Saved ${localOrderNumber} offline. It will auto-sync once internet returns.`,
+        "Saved Offline"
+      );
+    };
+
     setCheckoutLoading(true);
     try {
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        setIsOffline(true);
+        await completeOfflineCheckout();
+        return;
+      }
+
       const response = await saleApi.checkout(payload);
+      setIsOffline(false);
+      setActiveAbaModalLineId(null);
       setReceiptSale(response.data);
       clearCart();
       setPayments([newPaymentLine()]);
       setSelectedCustomerId("");
       setCustomerKeyword("");
-      await Promise.all([fetchProducts({ reset: true }), fetchCustomers(""), loadCurrentCashSession()]);
+      toast.success(
+        `Sale ${response.data?.orderNumber || ""}${response.data?.queueNumber ? ` (#${String(response.data.queueNumber).padStart(3, "0")})` : ""} completed!`,
+        "Checkout Complete"
+      );
+      await Promise.all([
+        fetchProducts({ reset: true }),
+        fetchCustomers(""),
+        loadCurrentCashSession(),
+        loadHeldOrders()
+      ]);
     } catch (error) {
+      if (isNetworkError(error)) {
+        setIsOffline(true);
+        await completeOfflineCheckout();
+        return;
+      }
       const message = sanitizeAbaError(error, "Checkout failed.");
       setPaymentError(message);
+      toast.error(message, "Checkout Failed");
       if (message.toLowerCase().includes("no open cash session")) {
         setCashSessionRequired(true);
         setCashSessionNotice("No open cash session. Please open a cash session before checkout.");
@@ -683,241 +1518,216 @@ function POSPage() {
     }
   };
 
-  const currencyCode = storeSettings?.currency || "USD";
+  const activeAbaModalLine = useMemo(
+    () => payments.find((line) => line.id === activeAbaModalLineId) || null,
+    [payments, activeAbaModalLineId]
+  );
+
+  // Publish live state to the second-screen Customer-Facing Display (/display)
+  useEffect(() => {
+    const basePayload = {
+      shopName: resolvedStoreSettings?.shopName || "BrownPOS Cafe",
+      currencyCode,
+      exchangeRateKhr,
+      orderType,
+      tableNumber
+    };
+
+    if (receiptSale) {
+      publishCustomerDisplayState({
+        ...basePayload,
+        mode: "COMPLETED",
+        completedSale: {
+          orderNumber: receiptSale.orderNumber,
+          queueNumber: receiptSale.queueNumber,
+          orderType: receiptSale.orderType,
+          tableNumber: receiptSale.tableNumber,
+          total: receiptSale.total,
+          paidAmount: receiptSale.paidAmount,
+          changeAmount: receiptSale.changeAmount
+        }
+      });
+      return;
+    }
+
+    if (cart.length === 0) {
+      publishCustomerDisplayState({
+        ...basePayload,
+        mode: "IDLE",
+        items: [],
+        subtotalAmount: 0,
+        taxAmount: 0,
+        discountValue: 0,
+        totalAmount: 0
+      });
+      return;
+    }
+
+    const mode = activeAbaModalLine ? "ABA_QR" : "ORDERING";
+    publishCustomerDisplayState({
+      ...basePayload,
+      mode,
+      items: cart.map((item) => ({
+        lineKey: item.lineKey,
+        productId: item.productId,
+        name: item.name,
+        price: item.price,
+        quantity: item.quantity,
+        modifiersSummary: item.modifiersSummary || "",
+        itemNote: item.itemNote || ""
+      })),
+      subtotalAmount: fromCents(filteredCartSubtotalCents),
+      taxAmount: fromCents(taxCents),
+      discountValue: fromCents(discountCents),
+      totalAmount: fromCents(totalCents),
+      abaQr: activeAbaModalLine
+        ? {
+            amount: Number(activeAbaModalLine.amount || fromCents(totalCents)),
+            status: activeAbaModalLine.sandboxStatus || "PENDING",
+            mode: activeAbaModalLine.sandboxMode || "",
+            merchantName:
+              resolvedStoreSettings?.khqrMerchantName ||
+              resolvedStoreSettings?.shopName ||
+              "BrownPOS Cafe",
+            transactionId: activeAbaModalLine.sandboxTransactionId || "",
+            qrText: activeAbaModalLine.sandboxQrText || "",
+            qrImageUrl: activeAbaModalLine.sandboxQrImageUrl || "",
+            expiresAt: activeAbaModalLine.sandboxExpiresAt || ""
+          }
+        : null
+    });
+  }, [
+    cart,
+    orderType,
+    tableNumber,
+    filteredCartSubtotalCents,
+    taxCents,
+    discountCents,
+    totalCents,
+    activeAbaModalLine,
+    receiptSale,
+    currencyCode,
+    exchangeRateKhr,
+    resolvedStoreSettings?.shopName
+  ]);
+
+  const totalCartItemsCount = useMemo(
+    () => cart.reduce((sum, item) => sum + item.quantity, 0),
+    [cart]
+  );
+
+  const scrollToCartSection = () => {
+    cartSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
 
   if (loading) {
-    return <Loading text="Loading POS checkout page..." />;
+    return <Loading text="Loading POS checkout..." />;
   }
 
   return (
-    <section className="space-y-5">
-      <PageHeader
-        title="POS Checkout"
-        subtitle="Process sales with split payments, including manual ABA QR confirmation."
-      />
-
-      <div className="grid gap-5 xl:grid-cols-[1.55fr_1fr]">
-        <div className="space-y-4">
-          <FilterCard title="Product Filters">
-          <div className="flex flex-col gap-3 md:flex-row md:items-end">
-            <Input
-              className="md:flex-1"
-              label="Product Search"
-              value={productKeyword}
-              onChange={(event) => setProductKeyword(event.target.value)}
-              placeholder="Search name or SKU..."
-            />
-            <Select
-              className="md:w-56"
-              label="Category"
-              value={categoryFilter}
-              onChange={(event) => setCategoryFilter(event.target.value)}
-              options={categoryOptions}
-              placeholder="All categories"
-            />
-            <div className="flex gap-2">
-              <Button
-                onClick={() => fetchProducts({ reset: true })}
-                disabled={loadingProducts}
-                className="whitespace-nowrap"
-              >
-                <Search className="mr-1 h-4 w-4" />
-                Search
-              </Button>
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  setProductKeyword("");
-                  setCategoryFilter("");
-                  fetchProducts({ reset: true, keywordOverride: "", categoryOverride: "" });
-                }}
-              >
-                Reset
-              </Button>
-            </div>
-          </div>
-          </FilterCard>
-
-          <ErrorMessage message={errorMessage} />
-
-          <div className="rounded-xl border border-brownpos-100 bg-white p-4 shadow-soft">
-          <div className="mb-4 flex items-center justify-between">
-            <div>
-              <h2 className="text-lg font-semibold text-ink">Products</h2>
-              <p className="text-xs text-slate-500">Only ACTIVE products are shown.</p>
-            </div>
-            <p className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-600">
-              {products.length} loaded
-            </p>
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {products.map((product) => {
-              const stock = Number(product.stockQuantity || 0);
-              const reorderLevel = Number(product.reorderLevel ?? 5);
-              const lowStock = stock > 0 && stock <= reorderLevel;
-
-              return (
-                <div
-                  key={product.id}
-                  className="rounded-lg border border-slate-200 p-3 transition hover:border-brownpos-300 hover:bg-brownpos-50"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="font-semibold text-slate-800">{product.name}</p>
-                      <p className="text-xs text-slate-500">{product.sku}</p>
-                    </div>
-                    {lowStock && <StatusBadge value="LOW_STOCK" />}
-                  </div>
-
-                  <p className="mt-2 text-sm font-medium text-brownpos-700">
-                    {formatCurrency(product.price, currencyCode)}
-                  </p>
-                  <p className="text-xs text-slate-500">Stock: {stock}</p>
-
-                  <Button
-                    className="mt-3 w-full"
-                    disabled={stock <= 0}
-                    onClick={() => addProductToCart(product)}
-                  >
-                    <Plus className="mr-1 h-4 w-4" />
-                    {stock <= 0 ? "Out of Stock" : "Add"}
-                  </Button>
-                </div>
-              );
-            })}
-          </div>
-
-          {!products.length && !loadingProducts && (
-            <EmptyState
-              className="mt-4"
-              title="No products found"
-              description="Try a different keyword or reset category filters."
-            />
-          )}
-
-          <div className="mt-4 flex justify-center">
-            {hasMoreProducts && (
-              <Button variant="secondary" onClick={() => fetchProducts({ reset: false })} disabled={loadingProducts}>
-                {loadingProducts ? "Loading..." : "Load More"}
-              </Button>
+    <section className={`space-y-4 ${cart.length > 0 ? "pb-24 xl:pb-0" : ""}`}>
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-brownpos-200/80 bg-white px-4 py-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2">
+            <Wallet className={`h-4 w-4 ${currentSession ? "text-emerald-600" : "text-amber-600"}`} />
+            {currentSession ? (
+              <span className="text-xs font-semibold text-slate-700">
+                Session <span className="font-mono text-emerald-700">{currentSession.sessionNumber}</span>{" "}
+                <span className="text-slate-400">({currentSession.cashierName})</span>
+              </span>
+            ) : (
+              <span className="text-xs font-medium text-amber-700">
+                {cashSessionNotice || "No open cash session"}
+              </span>
             )}
           </div>
-          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setShowHeldModal(true);
+              loadHeldOrders();
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+              heldOrders.length > 0
+                ? "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+            }`}
+          >
+            <PauseCircle className="h-3.5 w-3.5" />
+            <span>Held Orders</span>
+            <span
+              className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                heldOrders.length > 0 ? "bg-amber-600 text-white" : "bg-slate-200 text-slate-700"
+              }`}
+            >
+              {heldOrders.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => window.open("/display", "brownpos_customer_display", "noopener")}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:border-brownpos-300 hover:bg-brownpos-50 hover:text-brownpos-800"
+            title="Open live Customer-Facing Display in a second window or monitor"
+          >
+            <Monitor className="h-3.5 w-3.5" />
+            <span>Customer Display</span>
+          </button>
+
+          {(isOffline || pendingOfflineSales.length > 0) && (
+            <button
+              type="button"
+              onClick={() => {
+                refreshPendingOfflineSales();
+                setShowOfflineQueueModal(true);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                isOffline
+                  ? "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                  : "border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100"
+              }`}
+            >
+              {isOffline ? <WifiOff className="h-3.5 w-3.5" /> : <CloudUpload className="h-3.5 w-3.5" />}
+              <span>{isOffline ? "Offline" : "Sync Queue"}</span>
+              {pendingOfflineSales.length > 0 && (
+                <span className="rounded-full bg-amber-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                  {pendingOfflineSales.length}
+                </span>
+              )}
+            </button>
+          )}
         </div>
 
-        <div className="space-y-4">
-          <div className="rounded-xl border border-brownpos-100 bg-white p-4 shadow-soft">
-          <div className="mb-2">
-            <h2 className="text-lg font-semibold text-ink">Cart Summary</h2>
-            <p className="text-xs text-slate-500">Review quantities, tax, and discount before payment.</p>
-          </div>
-
-          <div className="mt-3 max-h-72 space-y-2 overflow-y-auto pr-1">
-            {cart.map((item) => (
-              <div key={item.productId} className="rounded-lg border border-slate-200 p-2">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <p className="text-sm font-medium text-slate-800">{item.name}</p>
-                    <p className="text-xs text-slate-500">{formatCurrency(item.price, currencyCode)}</p>
-                  </div>
-                  <button
-                    onClick={() => removeCartItem(item.productId)}
-                    className="rounded-md p-1 text-red-600 transition hover:bg-red-50"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
-                </div>
-                <div className="mt-2 flex items-center gap-2">
-                  <Button size="sm" variant="secondary" onClick={() => updateCartQuantity(item.productId, -1)}>
-                    -
-                  </Button>
-                  <span className="text-sm font-medium">{item.quantity}</span>
-                  <Button size="sm" variant="secondary" onClick={() => updateCartQuantity(item.productId, 1)}>
-                    +
-                  </Button>
-                  <span className="ml-auto text-sm font-semibold text-slate-700">
-                    {formatCurrency(item.quantity * Number(item.price), currencyCode)}
-                  </span>
-                </div>
-              </div>
-            ))}
-            {!cart.length && (
-              <EmptyState title="Cart is empty" description="Add products from the left panel to start checkout." />
-            )}
-          </div>
-
-          <div className="mt-3 flex justify-end">
-            <Button variant="secondary" size="sm" onClick={clearCart} disabled={!cart.length}>
-              Clear Cart
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5">
+            <UserRound className="h-4 w-4 text-slate-400" />
+            <input
+              type="search"
+              value={customerKeyword}
+              onChange={(event) => setCustomerKeyword(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  fetchCustomers(customerKeyword);
+                }
+              }}
+              placeholder="Filter customer..."
+              aria-label="Filter customer"
+              className="w-36 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs focus:border-brownpos-500 focus:bg-white focus:outline-none"
+            />
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => fetchCustomers(customerKeyword)}
+              disabled={loadingCustomers}
+            >
+              Find
             </Button>
           </div>
 
-          <div className="mt-4 space-y-3 rounded-lg bg-slate-50 p-3">
-            <div className="flex justify-between text-sm">
-              <span>Subtotal</span>
-              <span>{formatCurrency(fromCents(filteredCartSubtotalCents), currencyCode)}</span>
-            </div>
-            <Input
-              label="Discount Amount"
-              type="number"
-              min="0"
-              step="0.01"
-              value={discountAmount}
-              onChange={(event) => setDiscountAmount(event.target.value)}
-            />
-            <Input
-              label="Tax Rate (%)"
-              type="number"
-              min="0"
-              step="0.01"
-              value={taxRate}
-              onChange={(event) => setTaxRate(event.target.value)}
-            />
-            <div className="flex justify-between text-sm">
-              <span>Tax</span>
-              <span>{formatCurrency(fromCents(taxCents), currencyCode)}</span>
-            </div>
-            <div className="flex justify-between text-sm">
-              <span>Discount</span>
-              <span>{formatCurrency(fromCents(discountCents), currencyCode)}</span>
-            </div>
-            <div className="flex justify-between border-t border-slate-200 pt-2 text-base font-semibold text-ink">
-              <span>Total</span>
-              <span>{formatCurrency(fromCents(totalCents), currencyCode)}</span>
-            </div>
-          </div>
-          </div>
-
-          <div className="rounded-xl border border-brownpos-100 bg-white p-4 shadow-soft">
-          <div className="mb-2">
-            <h3 className="text-base font-semibold text-ink">Customer & Cash Session</h3>
-            <p className="text-xs text-slate-500">Attach a customer and confirm the active cash session.</p>
-          </div>
-
-          <div className="mt-3 grid gap-3">
-            <Input
-              label="Search Customer"
-              value={customerKeyword}
-              onChange={(event) => setCustomerKeyword(event.target.value)}
-              placeholder="Name, phone, email"
-            />
-            <div className="flex gap-2">
-              <Button variant="secondary" onClick={() => fetchCustomers(customerKeyword)} disabled={loadingCustomers}>
-                Search Customer
-              </Button>
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  setCustomerKeyword("");
-                  fetchCustomers("");
-                }}
-              >
-                Reset
-              </Button>
-            </div>
+          <div className="w-48">
             <Select
-              label="Customer"
               value={selectedCustomerId}
               onChange={(event) => setSelectedCustomerId(event.target.value)}
               options={customers.map((customer) => ({
@@ -926,201 +1736,192 @@ function POSPage() {
               }))}
               placeholder="Walk-in Customer"
             />
-            <div className="rounded-md bg-slate-50 p-3 text-xs text-slate-600">
-              {currentSession ? (
-                <>
-                  <p className="font-semibold text-slate-700">Open Cash Session</p>
-                  <p>Session: {currentSession.sessionNumber}</p>
-                  <p>Cashier: {currentSession.cashierName}</p>
-                </>
-              ) : (
-                <p className="text-amber-700">{cashSessionNotice || "No open cash session detected."}</p>
-              )}
-            </div>
-          </div>
-          </div>
-
-          <div className="rounded-xl border border-brownpos-100 bg-white p-4 shadow-soft">
-          <div className="mb-2 flex items-center justify-between">
-            <h3 className="text-base font-semibold text-ink">Split Payment</h3>
-            <Button variant="secondary" size="sm" onClick={addPaymentLine}>
-              Add Payment Line
-            </Button>
-          </div>
-          <p className="mb-3 text-xs text-slate-500">
-            Tip: You can combine methods (for example, Cash + ABA). Checkout is enabled only when all payment rules are satisfied.
-          </p>
-
-          <div className="space-y-2">
-            {payments.map((line) => (
-              <div key={line.id} className="space-y-2 rounded-md border border-slate-200 p-2">
-                <div className="grid gap-2 md:grid-cols-[1fr_1fr_auto]">
-                  <Select
-                    label="Method"
-                    value={line.method}
-                    onChange={(event) => updatePaymentLine(line.id, "method", event.target.value)}
-                    options={paymentMethodOptions}
-                    placeholder="Select method"
-                  />
-                  <Input
-                    label="Amount"
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    value={line.amount}
-                    onChange={(event) => updatePaymentLine(line.id, "amount", event.target.value)}
-                  />
-                  <div className="flex items-end">
-                    <Button
-                      variant="danger"
-                      size="sm"
-                      className="w-full"
-                      disabled={payments.length === 1}
-                      onClick={() => removePaymentLine(line.id)}
-                    >
-                      Remove
-                    </Button>
-                  </div>
-                </div>
-
-                {isAbaManualMethod(line.method) && (
-                  <div className="grid gap-2 rounded-md border border-amber-200 bg-amber-50 p-3 md:grid-cols-2">
-                    <p className="md:col-span-2 text-xs font-semibold uppercase tracking-wide text-amber-800">
-                      ABA Manual Confirmation
-                    </p>
-                    <Input
-                      label="ABA Reference Number"
-                      value={line.referenceNumber || ""}
-                      onChange={(event) => updatePaymentLine(line.id, "referenceNumber", event.target.value)}
-                      placeholder="Example: ABA123456789"
-                    />
-                    <label className="flex items-end rounded-md border border-brownpos-100 bg-brownpos-50 px-3 py-2 text-sm text-slate-700">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(line.confirmed)}
-                        onChange={(event) => updatePaymentLine(line.id, "confirmed", event.target.checked)}
-                        className="mr-2 mt-0.5 h-4 w-4 rounded border-slate-300 text-brownpos-600 focus:ring-brownpos-400"
-                      />
-                      I confirm ABA payment was received
-                    </label>
-                    <p className="md:col-span-2 text-xs text-slate-500">
-                      Check ABA notification before confirming payment.
-                    </p>
-                    <p className="md:col-span-2 text-xs text-slate-500">
-                      Manual mode records the reference and confirmation only.
-                    </p>
-                  </div>
-                )}
-
-                {ABA_PAYWAY_SANDBOX_UI_ENABLED && isAbaSandboxMethod(line.method) && (
-                  <div className="space-y-2 rounded-md border border-brownpos-100 bg-brownpos-50 p-3">
-                    <p className="text-xs font-semibold uppercase tracking-wide text-brownpos-700">
-                      ABA PayWay Sandbox QR
-                    </p>
-                    <div className="flex flex-wrap gap-2">
-                      <Button
-                        size="sm"
-                        onClick={() => createAbaSandboxQr(line.id)}
-                        disabled={line.generatingQr || toCents(line.amount) <= 0}
-                      >
-                        {line.generatingQr ? "Generating QR..." : "Generate ABA QR"}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => refreshAbaSandboxStatus(line.id)}
-                        disabled={!line.sandboxTransactionId || line.checkingStatus}
-                      >
-                        {line.checkingStatus ? "Checking..." : "Check Status"}
-                      </Button>
-                    </div>
-
-                    <div className="grid gap-1 text-xs text-slate-700">
-                      <p>
-                        <span className="font-semibold">Transaction ID:</span> {line.sandboxTransactionId || "-"}
-                      </p>
-                      <p>
-                        <span className="font-semibold">Status:</span>{" "}
-                        <StatusBadge
-                          value={line.sandboxStatus || "PENDING"}
-                          label={formatPaymentStatus(line.sandboxStatus || "PENDING")}
-                          size="sm"
-                        />
-                      </p>
-                      <p>
-                        <span className="font-semibold">Local Reference:</span> {line.referenceNumber || "-"}
-                      </p>
-                      <p>
-                        <span className="font-semibold">Last Checked:</span>{" "}
-                        {line.sandboxLastCheckedAt ? new Date(line.sandboxLastCheckedAt).toLocaleString() : "-"}
-                      </p>
-                      {line.sandboxExpiresAt && (
-                        <p>
-                          <span className="font-semibold">Expires At:</span> {new Date(line.sandboxExpiresAt).toLocaleString()}
-                        </p>
-                      )}
-                    </div>
-
-                    {line.sandboxQrText && (
-                      <div className="rounded-md border border-slate-200 bg-white p-2">
-                        <p className="mb-1 text-xs font-semibold text-slate-700">QR Text</p>
-                        <p className="break-all text-xs text-slate-600">{line.sandboxQrText}</p>
-                      </div>
-                    )}
-
-                    {line.sandboxMessage && (
-                      <p className="text-xs text-slate-600">{line.sandboxMessage}</p>
-                    )}
-
-                    <p className="text-xs text-slate-500">
-                      Payment is verified by the backend before checkout. Sandbox checkout is enabled only after status becomes PAID.
-                    </p>
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-
-          <div className="mt-3 space-y-1 rounded-md bg-slate-50 p-3 text-sm">
-            <p className="flex justify-between">
-              <span>Total Paid</span>
-              <span>{formatCurrency(fromCents(totalPaidCents), currencyCode)}</span>
-            </p>
-            <p className="flex justify-between">
-              <span>Remaining</span>
-              <span>{formatCurrency(fromCents(remainingCents), currencyCode)}</span>
-            </p>
-            <p className="flex justify-between">
-              <span>Change</span>
-              <span>{formatCurrency(fromCents(changeCents), currencyCode)}</span>
-            </p>
-            <p className="flex justify-between text-xs text-slate-500">
-              <span>Methods</span>
-              <span>{payments.map((line) => formatPaymentMethod(line.method)).join(", ")}</span>
-            </p>
-          </div>
-
-          <ErrorMessage message={paymentError} className="mt-3" />
-          {checkoutValidationMessage && (
-            <p className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-              {checkoutValidationMessage}
-            </p>
-          )}
-
-          <Button
-            className="mt-3 w-full"
-            onClick={checkout}
-            disabled={checkoutDisabled}
-          >
-            <ShoppingCart className="mr-1 h-4 w-4" />
-            {checkoutLoading ? "Processing Checkout..." : "Complete Checkout"}
-          </Button>
           </div>
         </div>
       </div>
 
+      <ErrorMessage message={errorMessage} />
+
+      <div className="grid gap-5 xl:grid-cols-[1.55fr_1fr]">
+        <ProductCatalogPanel
+          products={products}
+          categories={categories}
+          categoryFilter={categoryFilter}
+          productKeyword={productKeyword}
+          loadingProducts={loadingProducts}
+          hasMoreProducts={hasMoreProducts}
+          cartQuantityByProductId={cartQuantityByProductId}
+          currencyCode={currencyCode}
+          onKeywordChange={setProductKeyword}
+          onClearSearch={() => setProductKeyword("")}
+          onCategorySelect={setCategoryFilter}
+          onQuickAddMatch={handleQuickAddMatch}
+          onAddProduct={addProductToCart}
+          onLoadMore={() => fetchProducts({ reset: false })}
+        />
+
+        <div ref={cartSectionRef} className="scroll-mt-20 space-y-4">
+          <CartSummaryPanel
+            cart={cart}
+            currencyCode={currencyCode}
+            exchangeRateKhr={exchangeRateKhr}
+            orderType={orderType}
+            tableNumber={tableNumber}
+            orderNote={orderNote}
+            activeHeldLabel={activeHeldOrder?.label || ""}
+            holdingOrder={holdingOrder}
+            subtotalAmount={fromCents(filteredCartSubtotalCents)}
+            taxRate={taxRate}
+            discountType={discountType}
+            discountAmount={discountAmount}
+            taxAmount={fromCents(taxCents)}
+            discountValue={fromCents(discountCents)}
+            totalAmount={fromCents(totalCents)}
+            onOrderTypeChange={setOrderType}
+            onTableNumberChange={setTableNumber}
+            onOrderNoteChange={setOrderNote}
+            onUpdateQuantity={updateCartQuantity}
+            onUpdateItemNote={updateCartItemNote}
+            onRemoveItem={removeCartItem}
+            onClearCart={clearCart}
+            onHoldOrder={holdCurrentOrder}
+            onTaxRateChange={setTaxRate}
+            onDiscountTypeChange={(nextType) => {
+              setDiscountType(nextType);
+              setDiscountAmount("0");
+            }}
+            onDiscountChange={setDiscountAmount}
+          />
+
+          <PaymentPanel
+            payments={payments}
+            paymentMethodOptions={paymentMethodOptions}
+            abaSandboxEnabled={ABA_PAYWAY_SANDBOX_UI_ENABLED}
+            realKhqrConfigured={hasRealKhqrConfigured(resolvedStoreSettings)}
+            currencyCode={currencyCode}
+            exchangeRateKhr={exchangeRateKhr}
+            totalCents={totalCents}
+            totalPaidCents={totalPaidCents}
+            remainingCents={remainingCents}
+            changeCents={changeCents}
+            paymentError={paymentError}
+            checkoutValidationMessage={checkoutValidationMessage}
+            checkoutDisabled={checkoutDisabled}
+            checkoutLoading={checkoutLoading}
+            isAbaManualMethod={isAbaManualMethod}
+            isAbaSandboxMethod={isAbaSandboxMethod}
+            toCents={toCents}
+            fromCents={fromCents}
+            onAddPaymentLine={addPaymentLine}
+            onUpdatePaymentLine={updatePaymentLine}
+            onRemovePaymentLine={removePaymentLine}
+            onOpenAbaQrModal={openAbaQrModal}
+            onOpenManualKhqrModal={openManualKhqrModal}
+            onCheckout={checkout}
+          />
+        </div>
+      </div>
+
+      <AbaQrPaymentModal
+        isOpen={Boolean(activeAbaModalLine)}
+        line={activeAbaModalLine}
+        currencyCode={currencyCode}
+        exchangeRateKhr={exchangeRateKhr}
+        canCompleteSale={!checkoutDisabled}
+        checkoutLoading={checkoutLoading}
+        onClose={() => setActiveAbaModalLineId(null)}
+        onGenerateQr={() => activeAbaModalLine && createAbaSandboxQr(activeAbaModalLine.id)}
+        onCheckStatus={() => activeAbaModalLine && refreshAbaSandboxStatus(activeAbaModalLine.id)}
+        onSimulateMockPaid={() => activeAbaModalLine && simulateMockAbaPaid(activeAbaModalLine.id)}
+        onConfirmManualKhqr={() => activeAbaModalLine && confirmManualKhqrPayment(activeAbaModalLine.id)}
+        onUpdateReferenceNumber={(value) =>
+          activeAbaModalLine && updatePaymentLine(activeAbaModalLine.id, "referenceNumber", value)
+        }
+        onCompleteSale={checkout}
+      />
+
+      <ProductCustomizeModal
+        isOpen={Boolean(customizingProduct)}
+        product={customizingProduct}
+        modifierGroups={customizingProduct ? getModifiersForProduct(customizingProduct) : []}
+        remainingStock={
+          customizingProduct
+            ? Math.max(
+                Number(customizingProduct.stockQuantity || 0) -
+                  (cartQuantityByProductId.get(customizingProduct.id) || 0),
+                0
+              )
+            : 0
+        }
+        currencyCode={currencyCode}
+        exchangeRateKhr={exchangeRateKhr}
+        onClose={() => setCustomizingProduct(null)}
+        onConfirm={(configured) => {
+          addConfiguredLineToCart(configured);
+          setCustomizingProduct(null);
+        }}
+      />
+
+      <HeldOrdersModal
+        isOpen={showHeldModal}
+        heldOrders={heldOrders}
+        loading={loadingHeldOrders}
+        deletingId={deletingHeldOrderId}
+        currencyCode={currencyCode}
+        exchangeRateKhr={exchangeRateKhr}
+        onClose={() => setShowHeldModal(false)}
+        onResume={resumeHeldOrder}
+        onDelete={deleteHeldOrder}
+      />
+
+      <PendingOfflineOrdersModal
+        isOpen={showOfflineQueueModal}
+        pendingSales={pendingOfflineSales}
+        syncing={syncingOffline}
+        isOffline={isOffline}
+        currencyCode={currencyCode}
+        onClose={() => setShowOfflineQueueModal(false)}
+        onSyncNow={() => handleSyncOfflineSales({ silentIfEmpty: false })}
+        onDiscard={handleDiscardOfflineSale}
+      />
+
       {receiptSale && (
-        <Receipt sale={receiptSale} storeSettings={storeSettings} onClose={() => setReceiptSale(null)} />
+        <Receipt
+          sale={receiptSale}
+          storeSettings={resolvedStoreSettings}
+          onClose={() => setReceiptSale(null)}
+        />
+      )}
+
+      {/* Mobile / Tablet Sticky Bottom Cart Bar (< xl) */}
+      {cart.length > 0 && (
+        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-brownpos-200 bg-white px-4 py-3 xl:hidden">
+          <div className="mx-auto flex max-w-3xl items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-brownpos-50 text-brownpos-700">
+                <ShoppingBag className="h-5 w-5" />
+              </div>
+              <div>
+                <p className="text-xs font-semibold text-slate-500">
+                  {totalCartItemsCount} {totalCartItemsCount === 1 ? "item" : "items"} in order
+                </p>
+                <p className="text-base font-extrabold leading-tight text-ink">
+                  {formatCurrency(fromCents(totalCents), currencyCode)}
+                  {formatKhrEquivalent(fromCents(totalCents), exchangeRateKhr, currencyCode) && (
+                    <span className="ml-1.5 text-xs font-semibold text-brownpos-700">
+                      ≈ {formatKhrEquivalent(fromCents(totalCents), exchangeRateKhr, currencyCode)}
+                    </span>
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <Button size="md" onClick={scrollToCartSection}>
+              Review &amp; Pay
+              <ArrowDown className="ml-1.5 h-4 w-4" />
+            </Button>
+          </div>
+        </div>
       )}
     </section>
   );

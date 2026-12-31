@@ -16,5 +16,16 @@ public interface CashMovementService {
             LocalDateTime to
     );
 
+    default PageResponse<CashMovementResponse> getCashMovements(
+            Pageable pageable,
+            Long cashSessionId,
+            Long cashierId,
+            String type,
+            LocalDateTime from,
+            LocalDateTime to
+    ) {
+        return getCashMovements(pageable, cashSessionId, type, from, to);
+    }
+
     CashMovementResponse createCashMovement(CashMovementRequest request, String actorEmail);
 }

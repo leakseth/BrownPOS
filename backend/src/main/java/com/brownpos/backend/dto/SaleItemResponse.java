@@ -20,4 +20,8 @@ public class SaleItemResponse {
     private Integer quantity;
     private Integer refundedQuantity;
     private BigDecimal lineTotal;
+    private String itemNote;
+    private String modifiersSummary;
+    private BigDecimal modifiersPriceDelta;
+    private BigDecimal costPrice;
 }

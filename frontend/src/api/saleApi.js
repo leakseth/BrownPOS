@@ -34,10 +34,15 @@ function resolveMaxRefundableQuantity(item) {
 
 export function buildVoidSalePayload(input) {
   const reason = requireText(input?.reason, "Void reason");
-  return {
+  const payload = {
     reason,
     returnStock: input?.returnStock ?? true
   };
+  const pin = String(input?.managerPin ?? "").trim();
+  if (pin) {
+    payload.managerPin = pin;
+  }
+  return payload;
 }
 
 export function buildRefundSalePayload(input, sale) {
@@ -77,10 +82,15 @@ export function buildRefundSalePayload(input, sale) {
     throw new Error("At least one refund item with quantity greater than zero is required.");
   }
 
-  return {
+  const payload = {
     reason,
     items: normalizedItems
   };
+  const pin = String(input?.managerPin ?? "").trim();
+  if (pin) {
+    payload.managerPin = pin;
+  }
+  return payload;
 }
 
 export const saleApi = {

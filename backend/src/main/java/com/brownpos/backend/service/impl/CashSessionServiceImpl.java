@@ -19,6 +19,7 @@ import com.brownpos.backend.repository.CashSessionRepository;
 import com.brownpos.backend.repository.UserRepository;
 import com.brownpos.backend.service.AuditLogService;
 import com.brownpos.backend.service.CashSessionService;
+import com.brownpos.backend.service.StoreSettingService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -43,6 +44,7 @@ public class CashSessionServiceImpl implements CashSessionService {
     private final CashMovementRepository cashMovementRepository;
     private final UserRepository userRepository;
     private final AuditLogService auditLogService;
+    private final StoreSettingService storeSettingService;
 
     @Override
     @Transactional
@@ -150,12 +152,19 @@ public class CashSessionServiceImpl implements CashSessionService {
                 null,
                 Pageable.unpaged()
         ).getContent();
-        return toResponse(session, movements);
+        boolean hideExpected = isBlindForUser(cashier);
+        return toResponse(session, movements, hideExpected);
     }
 
     @Override
     @Transactional(readOnly = true)
     public PageResponse<CashSessionResponse> getSessions(Pageable pageable, Long cashierId, String status, LocalDateTime from, LocalDateTime to) {
+        return getSessions(pageable, cashierId, status, from, to, false);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public PageResponse<CashSessionResponse> getSessions(Pageable pageable, Long cashierId, String status, LocalDateTime from, LocalDateTime to, boolean hideOpenExpected) {
         CashSessionStatus parsedStatus = null;
         if (StringUtils.hasText(status)) {
             try {
@@ -165,7 +174,7 @@ public class CashSessionServiceImpl implements CashSessionService {
             }
         }
         Page<CashSession> page = cashSessionRepository.findCashSessions(cashierId, parsedStatus, from, to, pageable);
-        Page<CashSessionResponse> mapped = page.map(session -> toResponse(session, List.of()));
+        Page<CashSessionResponse> mapped = page.map(session -> toResponse(session, List.of(), hideOpenExpected));
         return PageResponse.from(mapped);
     }
 
@@ -196,11 +205,15 @@ public class CashSessionServiceImpl implements CashSessionService {
     @Override
     @Transactional
     public void recordCashRefundIfApplicable(CashSession cashSession, BigDecimal cashAmount, User actor, Long saleId, String description) {
-        if (cashSession == null || cashAmount == null || cashAmount.compareTo(BigDecimal.ZERO) <= 0) {
+        if (cashAmount == null || cashAmount.compareTo(BigDecimal.ZERO) <= 0) {
+            return;
+        }
+        CashSession targetSession = resolveOpenSessionForCashRefund(cashSession, actor);
+        if (targetSession == null) {
             return;
         }
         CashMovement movement = CashMovement.builder()
-                .cashSession(cashSession)
+                .cashSession(targetSession)
                 .movementType(CashMovementType.REFUND)
                 .amount(cashAmount.setScale(2, RoundingMode.HALF_UP))
                 .referenceType("SALE")
@@ -209,6 +222,17 @@ public class CashSessionServiceImpl implements CashSessionService {
                 .createdBy(actor)
                 .build();
         cashMovementRepository.save(movement);
+    }
+
+    private CashSession resolveOpenSessionForCashRefund(CashSession originalSession, User actor) {
+        if (originalSession != null && originalSession.getStatus() == CashSessionStatus.OPEN) {
+            return originalSession;
+        }
+        // Never mutate an already closed cash session; record cash-out on the actor's currently open session if any.
+        if (actor != null && actor.getId() != null) {
+            return findOpenSessionByCashier(actor);
+        }
+        return null;
     }
 
     private BigDecimal calculateExpectedAmount(CashSession session) {
@@ -246,8 +270,23 @@ public class CashSessionServiceImpl implements CashSessionService {
         return BigDecimal.ZERO;
     }
 
+    private boolean isBlindForUser(User user) {
+        boolean isAdmin = user != null && user.getRole() != null && user.getRole().getName() == RoleName.ADMIN;
+        return !isAdmin && storeSettingService != null && storeSettingService.isBlindCashCloseEnabled();
+    }
+
     private CashSessionResponse toResponse(CashSession session, List<CashMovement> movements) {
+        return toResponse(session, movements, false);
+    }
+
+    private CashSessionResponse toResponse(CashSession session, List<CashMovement> movements, boolean hideOpenExpected) {
         List<CashMovementResponse> movementResponses = movements.stream().map(this::toMovementResponse).toList();
+        BigDecimal expectedAmount;
+        if (session.getStatus() == CashSessionStatus.OPEN) {
+            expectedAmount = hideOpenExpected ? null : calculateExpectedAmount(session);
+        } else {
+            expectedAmount = session.getExpectedAmount();
+        }
 
         return CashSessionResponse.builder()
                 .id(session.getId())
@@ -256,7 +295,7 @@ public class CashSessionServiceImpl implements CashSessionService {
                 .cashierName(session.getCashier().getName())
                 .openingAmount(session.getOpeningAmount())
                 .closingAmount(session.getClosingAmount())
-                .expectedAmount(session.getExpectedAmount())
+                .expectedAmount(expectedAmount)
                 .differenceAmount(session.getDifferenceAmount())
                 .status(session.getStatus().name())
                 .openedAt(session.getOpenedAt())

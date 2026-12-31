@@ -49,7 +49,7 @@ function OpenCashSessionModal({ isOpen, onClose, loading = false, errorMessage =
             value={openingNote}
             onChange={(event) => setOpeningNote(event.target.value)}
             rows={3}
-            className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-brownpos-500 focus:outline-none"
+            className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 transition focus:border-brownpos-500 focus:outline-none focus:ring-2 focus:ring-brownpos-200/70"
             placeholder="Enter note for this session"
           />
         </label>

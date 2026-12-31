@@ -12,8 +12,10 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AbaSignatureServiceTest {
 
@@ -233,6 +235,65 @@ class AbaSignatureServiceTest {
         payload.put("merchant_id", "merchant-123");
 
         assertThrows(BadRequestException.class, () -> abaSignatureService.buildCheckTransactionHash(payload, SECRET));
+    }
+
+    @Test
+    void createQrHashShouldFollowOfficialPaywayB4HashOrderAndAvoidScientificNotation() {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("req_time", "20260530091500");
+        payload.put("merchant_id", "merchant-123");
+        payload.put("tran_id", "TXN-010");
+        payload.put("first_name", "John");
+        payload.put("last_name", "Doe");
+        payload.put("email", "john@example.com");
+        payload.put("phone", "012345678");
+        payload.put("amount", new BigDecimal("10.00").stripTrailingZeros());
+        payload.put("purchase_type", "purchase");
+        payload.put("payment_option", "abapay_khqr");
+        payload.put("items", "W3siaXRlbSI6MX1d");
+        payload.put("currency", "USD");
+        payload.put("callback_url", "aHR0cHM6Ly9leGFtcGxlLmNvbS9jYWxsYmFjaw==");
+        payload.put("return_deeplink", null);
+        payload.put("custom_fields", null);
+        payload.put("return_params", null);
+        payload.put("payout", null);
+        payload.put("lifetime", 6);
+        payload.put("qr_image_template", "template3_color");
+
+        String expectedCanonical =
+                "20260530091500"
+                        + "merchant-123"
+                        + "TXN-010"
+                        + "10"
+                        + "W3siaXRlbSI6MX1d"
+                        + "John"
+                        + "Doe"
+                        + "john@example.com"
+                        + "012345678"
+                        + "purchase"
+                        + "abapay_khqr"
+                        + "aHR0cHM6Ly9leGFtcGxlLmNvbS9jYWxsYmFjaw=="
+                        + ""
+                        + "USD"
+                        + ""
+                        + ""
+                        + ""
+                        + "6"
+                        + "template3_color";
+
+        String expectedHash = abaSignatureService.generateHashFromOrderedValues(List.of(expectedCanonical), SECRET);
+        String actualHash = abaSignatureService.buildCreateQrHash(payload, SECRET);
+
+        assertEquals(expectedHash, actualHash);
+    }
+
+    @Test
+    void rawCallbackSignatureVerificationShouldAcceptExactBodyAndRejectTampering() {
+        String rawBody = "{\"tran_id\":\"TXN-100\",\"status\":\"0\"}";
+        String signature = abaSignatureService.generateHashFromOrderedValues(List.of(rawBody), SECRET);
+
+        assertTrue(abaSignatureService.verifyRawCallbackSignature(rawBody, SECRET, signature));
+        assertFalse(abaSignatureService.verifyRawCallbackSignature("{\"tran_id\":\"TXN-100\",\"status\":\"1\"}", SECRET, signature));
     }
 
     private Map<String, Object> buildBaseCreateQrPayload() {

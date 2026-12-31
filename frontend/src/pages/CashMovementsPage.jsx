@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Plus } from "lucide-react";
 import { cashMovementApi } from "../api/cashMovementApi";
 import { cashSessionApi } from "../api/cashSessionApi";
+import { useStoreSettings } from "../context/StoreSettingsContext";
 import CashMovementModal from "../components/CashMovementModal";
 import Button from "../components/Button";
 import ErrorMessage from "../components/ErrorMessage";
@@ -39,6 +40,8 @@ function toIsoDateTime(localValue) {
 }
 
 function CashMovementsPage() {
+  const { settings } = useStoreSettings();
+  const currencyCode = settings?.currency || "USD";
   const [currentSession, setCurrentSession] = useState(null);
   const [filters, setFilters] = useState({ ...initialFilters });
   const [appliedFilters, setAppliedFilters] = useState({ ...initialFilters });
@@ -197,7 +200,7 @@ function CashMovementsPage() {
       title: "Amount",
       className: "text-right",
       cellClassName: "text-right font-semibold",
-      render: (movement) => formatCurrency(movement.amount)
+      render: (movement) => formatCurrency(movement.amount, currencyCode)
     },
     {
       key: "description",
@@ -242,7 +245,7 @@ function CashMovementsPage() {
         }
       />
 
-      {successMessage && <div className="rounded-md bg-emerald-50 p-3 text-sm text-emerald-700">{successMessage}</div>}
+      {successMessage && <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-700">{successMessage}</div>}
       <ErrorMessage message={pageError || movementError} />
 
       <FilterCard title="Movement Filters">
@@ -278,14 +281,14 @@ function CashMovementsPage() {
           />
 
           <label className="block text-sm">
-            <span className="mb-1 block font-medium text-slate-700">Page Size</span>
+            <span className="mb-1.5 block text-xs font-semibold text-slate-700">Page Size</span>
             <select
               value={size}
               onChange={(event) => {
                 setPage(0);
                 setSize(Number(event.target.value));
               }}
-              className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-brownpos-500 focus:outline-none"
+              className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 transition focus:border-brownpos-500 focus:outline-none focus:ring-2 focus:ring-brownpos-200/70"
             >
               <option value={10}>10</option>
               <option value={20}>20</option>

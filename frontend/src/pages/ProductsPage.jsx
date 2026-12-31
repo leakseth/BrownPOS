@@ -140,13 +140,13 @@ function ProductsPage() {
       name: product.name || "",
       categoryId: String(product.categoryId || ""),
       sku: product.sku || "",
-      barcode: "",
-      description: "",
+      barcode: product.barcode || "",
+      description: product.description || "",
       price: product.price != null ? String(product.price) : "",
       costPrice: product.costPrice != null ? String(product.costPrice) : "",
       stockQuantity: product.stockQuantity != null ? String(product.stockQuantity) : "",
       lowStockAlert: product.reorderLevel != null ? String(product.reorderLevel) : "5",
-      imageUrl: "",
+      imageUrl: product.imageUrl || "",
       status: product.status || "ACTIVE"
     });
     setFormErrors({});
@@ -210,6 +210,9 @@ function ProductsPage() {
       name: form.name.trim(),
       categoryId: Number(form.categoryId),
       sku: form.sku.trim(),
+      barcode: form.barcode.trim() || null,
+      description: form.description.trim() || null,
+      imageUrl: form.imageUrl.trim() || null,
       price: Number(form.price),
       costPrice: form.costPrice === "" ? null : Number(form.costPrice),
       stockQuantity: Number(form.stockQuantity),
@@ -266,9 +269,25 @@ function ProductsPage() {
       key: "name",
       title: "Product",
       render: (product) => (
-        <div>
-          <p className="font-medium text-slate-800">{product.name}</p>
-          <p className="text-xs text-slate-500">SKU: {product.sku}</p>
+        <div className="flex items-center gap-3">
+          {product.imageUrl ? (
+            <img
+              src={product.imageUrl}
+              alt={product.name}
+              className="h-10 w-10 shrink-0 rounded-lg border border-slate-200 object-cover"
+            />
+          ) : (
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-brownpos-50 text-xs font-bold text-brownpos-700">
+              {(product.name || "P").slice(0, 2).toUpperCase()}
+            </div>
+          )}
+          <div className="min-w-0">
+            <p className="truncate font-semibold text-slate-800">{product.name}</p>
+            <p className="text-xs text-slate-500">
+              SKU: {product.sku}
+              {product.barcode ? ` · Barcode: ${product.barcode}` : ""}
+            </p>
+          </div>
         </div>
       )
     },
@@ -378,7 +397,7 @@ function ProductsPage() {
         </div>
       </FilterCard>
 
-      {successMessage && <div className="rounded-md bg-emerald-50 p-3 text-sm text-emerald-700">{successMessage}</div>}
+      {successMessage && <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-700">{successMessage}</div>}
       <ErrorMessage message={tableError} />
 
       {loading && productsPage.content.length === 0 ? (
@@ -494,10 +513,19 @@ function ProductsPage() {
             />
           </div>
 
-          <p className="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-700">
-            Note: `barcode`, `description`, and `imageUrl` are captured in UI now, but current backend DTO stores SKU/core
-            product fields only.
-          </p>
+          {form.imageUrl.trim() && (
+            <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
+              <img
+                src={form.imageUrl.trim()}
+                alt="Product preview"
+                className="h-16 w-16 rounded-lg border border-slate-200 bg-white object-cover"
+              />
+              <div className="text-xs text-slate-600">
+                <p className="font-semibold text-slate-800">Image Preview</p>
+                <p className="mt-0.5 text-slate-500">This thumbnail will appear on Products and POS Checkout cards.</p>
+              </div>
+            </div>
+          )}
 
           <ErrorMessage message={submitError} />
 

@@ -27,7 +27,7 @@ public class StoreSettingController {
     private final StoreSettingService storeSettingService;
 
     @GetMapping
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("hasAnyRole('ADMIN', 'CASHIER')")
     public ResponseEntity<StoreSettingResponse> getSettings() {
         return ResponseEntity.ok(storeSettingService.getSettings());
     }

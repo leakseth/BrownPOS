@@ -41,6 +41,11 @@ public class SaleMapper {
                 .refundedTotal(sale.getRefundedTotal())
                 .status(sale.getStatus().name())
                 .paymentMethod(sale.getPaymentMethod().name())
+                .orderType(sale.getOrderType() != null ? sale.getOrderType().name() : "TAKEAWAY")
+                .tableNumber(sale.getTableNumber())
+                .queueNumber(sale.getQueueNumber())
+                .fulfillmentStatus(sale.getFulfillmentStatus() != null ? sale.getFulfillmentStatus().name() : "NEW")
+                .fulfilledAt(sale.getFulfilledAt())
                 .note(sale.getNote())
                 .saleDate(sale.getSaleDate())
                 .items(items)
@@ -57,6 +62,10 @@ public class SaleMapper {
                 .quantity(item.getQuantity())
                 .refundedQuantity(item.getRefundedQuantity())
                 .lineTotal(item.getLineTotal())
+                .itemNote(item.getItemNote())
+                .modifiersSummary(item.getModifiersSummary())
+                .modifiersPriceDelta(item.getModifiersPriceDelta())
+                .costPrice(item.getCostPriceSnapshot())
                 .build();
     }
 

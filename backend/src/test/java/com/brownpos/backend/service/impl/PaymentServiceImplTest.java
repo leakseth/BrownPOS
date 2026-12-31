@@ -5,8 +5,10 @@ import com.brownpos.backend.dto.CheckoutRequest;
 import com.brownpos.backend.dto.PaymentRequest;
 import com.brownpos.backend.entity.PaymentMethod;
 import com.brownpos.backend.entity.PaymentTransaction;
+import com.brownpos.backend.entity.SaleStatus;
 import com.brownpos.backend.entity.User;
 import com.brownpos.backend.exception.BadRequestException;
+import com.brownpos.backend.repository.PaymentTransactionRepository;
 import com.brownpos.backend.service.AbaPaymentService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,12 +32,15 @@ class PaymentServiceImplTest {
     @Mock
     private AbaPaymentService abaPaymentService;
 
+    @Mock
+    private PaymentTransactionRepository paymentTransactionRepository;
+
     private PaymentServiceImpl paymentService;
     private final User cashier = User.builder().id(1L).name("Cashier").email("cashier@brownpos.com").build();
 
     @BeforeEach
     void setUp() {
-        paymentService = new PaymentServiceImpl(abaPaymentService);
+        paymentService = new PaymentServiceImpl(abaPaymentService, paymentTransactionRepository);
     }
 
     @Test
@@ -190,6 +195,45 @@ class PaymentServiceImplTest {
                                 .externalTransactionId("ABA-SANDBOX-002")
                                 .paymentStatus("PENDING")
                                 .confirmed(false)
+                                .build()
+                ))
+                .build();
+
+        assertThrows(BadRequestException.class,
+                () -> paymentService.buildTransactions(request, cashier, new BigDecimal("10.00")));
+    }
+
+    @Test
+    void shouldRejectReplayedAbaTransactionAlreadyUsedInActiveSale() {
+        when(paymentTransactionRepository.existsByExternalTransactionIdAndSaleStatusNot(
+                "ABA-SANDBOX-REPLAY",
+                SaleStatus.VOIDED
+        )).thenReturn(true);
+
+        CheckoutRequest request = CheckoutRequest.builder()
+                .payments(List.of(
+                        PaymentRequest.builder()
+                                .paymentMethod("ABA_QR")
+                                .amount(new BigDecimal("10.00"))
+                                .externalTransactionId("ABA-SANDBOX-REPLAY")
+                                .confirmed(true)
+                                .paymentStatus("PAID")
+                                .build()
+                ))
+                .build();
+
+        assertThrows(BadRequestException.class,
+                () -> paymentService.buildTransactions(request, cashier, new BigDecimal("10.00")));
+    }
+
+    @Test
+    void shouldRejectNonPaidNonCashCheckoutLine() {
+        CheckoutRequest request = CheckoutRequest.builder()
+                .payments(List.of(
+                        PaymentRequest.builder()
+                                .paymentMethod("CARD")
+                                .amount(new BigDecimal("10.00"))
+                                .paymentStatus("FAILED")
                                 .build()
                 ))
                 .build();

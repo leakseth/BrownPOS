@@ -61,10 +61,30 @@ public class SaleItem {
     @Column(name = "line_total", nullable = false, precision = 12, scale = 2)
     private BigDecimal lineTotal;
 
+    @Column(name = "item_note", length = 255)
+    private String itemNote;
+
+    @Column(name = "modifiers_summary", length = 500)
+    private String modifiersSummary;
+
+    @Column(name = "modifiers_price_delta", nullable = false, precision = 12, scale = 2)
+    @Builder.Default
+    private BigDecimal modifiersPriceDelta = BigDecimal.ZERO;
+
+    @Column(name = "cost_price_snapshot", nullable = false, precision = 12, scale = 2)
+    @Builder.Default
+    private BigDecimal costPriceSnapshot = BigDecimal.ZERO;
+
     @PrePersist
     public void prePersist() {
         if (refundedQuantity == null) {
             refundedQuantity = 0;
+        }
+        if (modifiersPriceDelta == null) {
+            modifiersPriceDelta = BigDecimal.ZERO;
+        }
+        if (costPriceSnapshot == null) {
+            costPriceSnapshot = BigDecimal.ZERO;
         }
     }
 }

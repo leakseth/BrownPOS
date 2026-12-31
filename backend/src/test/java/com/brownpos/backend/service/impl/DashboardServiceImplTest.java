@@ -52,13 +52,17 @@ class DashboardServiceImplTest {
     @Test
     void shouldReturnAnalyticsWithExpectedFields() {
         when(saleRepository.sumNonVoidedSalesBetween(any(), any()))
-                .thenReturn(new BigDecimal("150.00"), new BigDecimal("800.00"));
-        when(saleRepository.countNonVoidedSalesBetween(any(), any())).thenReturn(3L);
+                .thenReturn(new BigDecimal("150.00"), new BigDecimal("800.00"), new BigDecimal("320.00"));
+        when(saleRepository.countNonVoidedSalesBetween(any(), any())).thenReturn(3L, 8L);
+        when(saleRepository.findNonVoidedSaleDateTotalsBetween(any(), any()))
+                .thenReturn(List.of(saleDateTotalRow(LocalDateTime.now(), new BigDecimal("150.00"))));
         when(productRepository.count()).thenReturn(42L);
-        when(productRepository.findByStockQuantityLessThanEqual(5))
-                .thenReturn(List.of(Product.builder().id(1L).name("Low A").build(), Product.builder().id(2L).name("Low B").build()));
+        when(productRepository.countLowStockProducts()).thenReturn(2L);
         when(customerRepository.count()).thenReturn(16L);
-        when(refundRepository.sumRefundTotalBetween(any(), any())).thenReturn(new BigDecimal("25.00"));
+        when(refundRepository.sumRefundTotalBetween(any(), any()))
+                .thenReturn(BigDecimal.ZERO, new BigDecimal("25.00"));
+        when(saleItemRepository.sumNetCostBetween(any(), any()))
+                .thenReturn(new BigDecimal("50.00"), new BigDecimal("95.00"));
 
         when(saleItemRepository.findBestSellingProducts(any(), any(), any()))
                 .thenReturn(List.of(bestSellingRow(11L, "Coffee", 20L, new BigDecimal("120.00"))));
@@ -83,16 +87,38 @@ class DashboardServiceImplTest {
         assertEquals(new BigDecimal("150.00"), response.getTodaySalesTotal());
         assertEquals(3L, response.getTodayOrdersCount());
         assertEquals(new BigDecimal("800.00"), response.getMonthlySalesTotal());
+        assertEquals(new BigDecimal("320.00"), response.getPeriodSalesTotal());
+        assertEquals(8L, response.getPeriodOrdersCount());
         assertEquals(42L, response.getTotalProducts());
         assertEquals(2L, response.getLowStockProductsCount());
         assertEquals(16L, response.getTotalCustomers());
         assertEquals(new BigDecimal("25.00"), response.getTotalRefundAmount());
+        assertEquals(new BigDecimal("100.00"), response.getTodayGrossProfit());
+        assertEquals(new BigDecimal("95.00"), response.getPeriodCogs());
+        assertEquals(new BigDecimal("200.00"), response.getPeriodGrossProfit());
+        assertEquals(new BigDecimal("67.8"), response.getProfitMarginPercent());
         assertFalse(response.getBestSellingProducts().isEmpty());
         assertEquals("Coffee", response.getBestSellingProducts().get(0).getProductName());
         assertFalse(response.getRecentSales().isEmpty());
+        assertEquals(100L, response.getRecentSales().get(0).getId());
         assertEquals("SALE-20260527-000100", response.getRecentSales().get(0).getOrderNumber());
         assertFalse(response.getSalesByPaymentMethod().isEmpty());
         assertEquals("CASH", response.getSalesByPaymentMethod().get(0).getPaymentMethod());
+        assertFalse(response.getDailySalesTrend().isEmpty());
+    }
+
+    private SaleRepository.SaleDateTotalView saleDateTotalRow(LocalDateTime saleDate, BigDecimal total) {
+        return new SaleRepository.SaleDateTotalView() {
+            @Override
+            public LocalDateTime getSaleDate() {
+                return saleDate;
+            }
+
+            @Override
+            public BigDecimal getTotal() {
+                return total;
+            }
+        };
     }
 
     private SaleItemRepository.BestSellingProductView bestSellingRow(Long productId,

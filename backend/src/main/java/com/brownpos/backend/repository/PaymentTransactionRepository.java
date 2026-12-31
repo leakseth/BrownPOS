@@ -3,6 +3,7 @@ package com.brownpos.backend.repository;
 import com.brownpos.backend.entity.PaymentMethod;
 import com.brownpos.backend.entity.PaymentTransaction;
 import com.brownpos.backend.entity.PaymentTransactionStatus;
+import com.brownpos.backend.entity.SaleStatus;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -16,6 +17,8 @@ public interface PaymentTransactionRepository extends JpaRepository<PaymentTrans
     List<PaymentTransaction> findBySaleId(Long saleId);
 
     Optional<PaymentTransaction> findFirstByExternalTransactionIdOrderByPaidAtDesc(String externalTransactionId);
+
+    boolean existsByExternalTransactionIdAndSaleStatusNot(String externalTransactionId, SaleStatus status);
 
     Optional<PaymentTransaction> findFirstByReferenceNumberOrderByPaidAtDesc(String referenceNumber);
 
@@ -31,8 +34,10 @@ public interface PaymentTransactionRepository extends JpaRepository<PaymentTrans
                 pt.paymentMethod AS paymentMethod,
                 COALESCE(SUM(pt.amount - pt.changeAmount), 0) AS totalAmount
             FROM PaymentTransaction pt
+            JOIN pt.sale s
             WHERE pt.paidAt BETWEEN :start AND :end
               AND pt.status = com.brownpos.backend.entity.PaymentTransactionStatus.SUCCESS
+              AND s.status <> com.brownpos.backend.entity.SaleStatus.VOIDED
             GROUP BY pt.paymentMethod
             """)
     List<PaymentMethodTotalView> sumNetSalesByPaymentMethod(

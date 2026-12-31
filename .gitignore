@@ -1,8 +1,8 @@
 # Backend
 backend/target/
 
-# Frontend
-frontend/node_modules/
+# Frontend & Node
+node_modules/
 frontend/dist/
 
 # IDE and OS files

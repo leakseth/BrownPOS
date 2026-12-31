@@ -70,6 +70,7 @@ public class ProductServiceImpl implements ProductService {
                 .ifPresent(product -> {
                     throw new BadRequestException("SKU already exists.");
                 });
+        validateUniqueBarcode(request.getBarcode(), null);
 
         Category category = findCategory(request.getCategoryId());
         Product product = buildProductFromRequest(new Product(), request, category);
@@ -87,6 +88,7 @@ public class ProductServiceImpl implements ProductService {
                         throw new BadRequestException("SKU already exists.");
                     });
         }
+        validateUniqueBarcode(request.getBarcode(), id);
 
         Category category = findCategory(request.getCategoryId());
         Product updated = buildProductFromRequest(product, request, category);
@@ -117,8 +119,30 @@ public class ProductServiceImpl implements ProductService {
         product.setStockQuantity(request.getStockQuantity());
         product.setReorderLevel(request.getReorderLevel() == null ? 5 : request.getReorderLevel());
         product.setSku(request.getSku().trim());
+        product.setBarcode(normalizeOptionalText(request.getBarcode()));
+        product.setDescription(normalizeOptionalText(request.getDescription()));
+        product.setImageUrl(normalizeOptionalText(request.getImageUrl()));
         product.setStatus(resolveStatus(request.getStatus()));
         return product;
+    }
+
+    private void validateUniqueBarcode(String rawBarcode, Long currentProductId) {
+        String normalized = normalizeOptionalText(rawBarcode);
+        if (normalized == null) {
+            return;
+        }
+        productRepository.findByBarcode(normalized)
+                .filter(existing -> currentProductId == null || !existing.getId().equals(currentProductId))
+                .ifPresent(existing -> {
+                    throw new BadRequestException("Barcode already exists.");
+                });
+    }
+
+    private String normalizeOptionalText(String value) {
+        if (!StringUtils.hasText(value)) {
+            return null;
+        }
+        return value.trim();
     }
 
     private Product findProduct(Long id) {

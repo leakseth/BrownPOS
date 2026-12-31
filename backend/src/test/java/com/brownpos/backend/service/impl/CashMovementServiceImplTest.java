@@ -6,8 +6,11 @@ import com.brownpos.backend.entity.CashMovement;
 import com.brownpos.backend.entity.CashMovementType;
 import com.brownpos.backend.entity.CashSession;
 import com.brownpos.backend.entity.CashSessionStatus;
+import com.brownpos.backend.entity.Role;
+import com.brownpos.backend.entity.RoleName;
 import com.brownpos.backend.entity.User;
 import com.brownpos.backend.exception.BadRequestException;
+import com.brownpos.backend.exception.ForbiddenException;
 import com.brownpos.backend.repository.CashMovementRepository;
 import com.brownpos.backend.repository.CashSessionRepository;
 import com.brownpos.backend.repository.UserRepository;
@@ -60,6 +63,7 @@ class CashMovementServiceImplTest {
                 .id(7L)
                 .name("Cashier")
                 .email("cashier@brownpos.com")
+                .role(Role.builder().id(2L).name(RoleName.CASHIER).build())
                 .build();
 
         openSession = CashSession.builder()
@@ -73,7 +77,7 @@ class CashMovementServiceImplTest {
         when(userRepository.findByEmailIgnoreCase("cashier@brownpos.com"))
                 .thenReturn(Optional.of(cashier));
 
-        when(cashSessionRepository.findByCashierIdAndStatus(cashier.getId(), CashSessionStatus.OPEN))
+        lenient().when(cashSessionRepository.findByCashierIdAndStatus(cashier.getId(), CashSessionStatus.OPEN))
                 .thenReturn(Optional.of(openSession));
 
         lenient().when(cashMovementRepository.save(any(CashMovement.class)))
@@ -113,6 +117,27 @@ class CashMovementServiceImplTest {
                 .build();
 
         assertThrows(BadRequestException.class,
+                () -> cashMovementService.createCashMovement(request, "cashier@brownpos.com"));
+    }
+
+    @Test
+    void shouldForbidCashierFromAddingMovementToAnotherCashiersSession() {
+        User otherCashier = User.builder().id(99L).name("Other").email("other@brownpos.com").build();
+        CashSession otherSession = CashSession.builder()
+                .id(55L)
+                .cashier(otherCashier)
+                .status(CashSessionStatus.OPEN)
+                .openingAmount(new BigDecimal("50.00"))
+                .build();
+        when(cashSessionRepository.findById(55L)).thenReturn(Optional.of(otherSession));
+
+        CashMovementRequest request = CashMovementRequest.builder()
+                .cashSessionId(55L)
+                .movementType("CASH_IN")
+                .amount(new BigDecimal("10.00"))
+                .build();
+
+        assertThrows(ForbiddenException.class,
                 () -> cashMovementService.createCashMovement(request, "cashier@brownpos.com"));
     }
 }

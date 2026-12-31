@@ -18,12 +18,12 @@ function Table({
   tableClassName = ""
 }) {
   return (
-    <div className={`overflow-x-auto rounded-xl border border-brownpos-100 bg-white shadow-soft ${containerClassName}`}>
+    <div className={`overflow-x-auto rounded-2xl border border-brownpos-200/80 bg-white ${containerClassName}`}>
       <table className={`w-full text-sm ${tableClassName}`}>
-        <thead className="bg-[#f6f1ea] text-left text-xs uppercase tracking-wide text-slate-600">
+        <thead className="bg-[#f6f1ea] text-left text-[11px] font-bold uppercase tracking-wider text-slate-600">
           <tr>
             {columns.map((column) => (
-              <th key={column.key} className={`px-4 py-3 font-semibold ${column.className || ""}`}>
+              <th key={column.key} className={`px-4 py-3 font-bold ${column.className || ""}`}>
                 {column.title}
               </th>
             ))}
@@ -32,7 +32,7 @@ function Table({
         <tbody>
           {loading && (
             <tr>
-              <td className="px-4 py-6 text-center text-slate-500" colSpan={columns.length}>
+              <td className="px-4 py-6 text-center text-sm text-slate-500" colSpan={columns.length}>
                 {loadingText}
               </td>
             </tr>
@@ -49,7 +49,7 @@ function Table({
                 {columns.map((column) => (
                   <td
                     key={`${column.key}-${row.id || rowIndex}`}
-                    className={`px-4 py-3 align-top ${resolveCellClassName(column.cellClassName, row, rowIndex)}`}
+                    className={`px-4 py-3 align-middle ${resolveCellClassName(column.cellClassName, row, rowIndex)}`}
                   >
                     {column.render ? column.render(row, rowIndex) : row[column.key]}
                   </td>

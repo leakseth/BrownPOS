@@ -17,9 +17,6 @@ export default {
           900: "#3d1f12"
         },
         ink: "#121212"
-      },
-      boxShadow: {
-        soft: "0 10px 30px rgba(30, 15, 8, 0.10)"
       }
     }
   },

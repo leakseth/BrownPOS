@@ -31,6 +31,11 @@ public class SaleResponse {
     private BigDecimal refundedTotal;
     private String status;
     private String paymentMethod;
+    private String orderType;
+    private String tableNumber;
+    private Integer queueNumber;
+    private String fulfillmentStatus;
+    private LocalDateTime fulfilledAt;
     private String note;
     private LocalDateTime saleDate;
     private List<SaleItemResponse> items;

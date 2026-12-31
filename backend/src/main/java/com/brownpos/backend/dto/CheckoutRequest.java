@@ -31,6 +31,17 @@ public class CheckoutRequest {
     @PositiveOrZero(message = "Discount cannot be negative.")
     private BigDecimal discount;
 
+    // FIXED (default) or PERCENT
+    private String discountType;
+
+    // TAKEAWAY (default), DINE_IN, or DELIVERY
+    private String orderType;
+
+    private String tableNumber;
+
+    // Optional held order ID to auto-clear when checked out.
+    private Long heldOrderId;
+
     // Legacy single-payment mode support.
     private String paymentMethod;
 

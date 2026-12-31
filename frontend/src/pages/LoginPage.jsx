@@ -1,6 +1,10 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { API_BASE_URL } from "../api/axios";
 import { useAuth } from "../context/AuthContext";
+import Button from "../components/Button";
+import ErrorMessage from "../components/ErrorMessage";
+import Input from "../components/Input";
 
 function LoginPage() {
   const navigate = useNavigate();
@@ -32,7 +36,7 @@ function LoginPage() {
       navigate("/dashboard", { replace: true });
     } catch (err) {
       if (!err?.response) {
-        setError("Unable to connect to server. Please make sure backend is running on localhost:8080.");
+        setError(`Unable to connect to server (${API_BASE_URL}). Please make sure the backend is running.`);
       } else {
         setError(err?.response?.data?.message || "Login failed. Please check your credentials.");
       }
@@ -43,59 +47,57 @@ function LoginPage() {
 
   return (
     <div className="brown-gradient flex min-h-screen items-center justify-center p-4">
-      <div className="grid w-full max-w-5xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-soft lg:grid-cols-2">
-        <div className="hidden bg-ink p-10 text-white lg:block">
-          <h1 className="text-3xl font-bold">BrownPOS</h1>
-          <p className="mt-4 text-sm text-slate-300">
-            A modern Point of Sale system for cafes, small shops, and retail businesses.
-          </p>
-          <div className="mt-10 rounded-xl bg-white/10 p-4 text-sm">
-            <p className="font-semibold">Secure Access</p>
-            <p className="mt-2 text-slate-200">Use credentials provided by your store administrator.</p>
+      <div className="grid w-full max-w-5xl overflow-hidden rounded-2xl border border-brownpos-200/80 bg-white lg:grid-cols-2">
+        <div className="hidden bg-ink p-10 text-white lg:flex lg:flex-col lg:justify-between">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-[0.18em] text-brownpos-300">Cafe & Retail POS</p>
+            <h1 className="mt-2 text-3xl font-bold tracking-tight">BrownPOS</h1>
+            <p className="mt-4 text-sm leading-relaxed text-slate-300">
+              A clean, modern Point of Sale system for cafes, small shops, and retail businesses.
+            </p>
+          </div>
+          <div className="rounded-xl border border-white/10 bg-white/5 p-4 text-sm">
+            <p className="font-semibold">Secure Role Access</p>
+            <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
+              Sign in with credentials provided by your store administrator.
+            </p>
           </div>
         </div>
 
         <div className="p-6 md:p-10">
-          <h2 className="text-2xl font-bold text-ink">Sign in</h2>
+          <h2 className="text-2xl font-bold tracking-tight text-ink">Sign in</h2>
           <p className="mt-1 text-sm text-slate-500">Use your POS account to continue.</p>
 
-          <form className="mt-8 space-y-4" onSubmit={onSubmit}>
-            <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">Email</label>
-              <input
-                type="email"
-                name="email"
-                value={form.email}
-                onChange={onChange}
-                required
-                className="w-full rounded-md border border-slate-300 px-3 py-2 focus:border-brownpos-500 focus:outline-none"
-              />
-            </div>
+          <form className="mt-7 space-y-4" onSubmit={onSubmit}>
+            <Input
+              label="Email"
+              type="email"
+              name="email"
+              value={form.email}
+              onChange={onChange}
+              placeholder="admin@brownpos.com"
+              required
+            />
 
-            <div>
-              <label className="mb-1 block text-sm font-medium text-slate-700">Password</label>
-              <input
-                type="password"
-                name="password"
-                value={form.password}
-                onChange={onChange}
-                required
-                className="w-full rounded-md border border-slate-300 px-3 py-2 focus:border-brownpos-500 focus:outline-none"
-              />
-            </div>
+            <Input
+              label="Password"
+              type="password"
+              name="password"
+              value={form.password}
+              onChange={onChange}
+              placeholder="Enter your password"
+              required
+            />
 
-            {error && <p className="text-sm text-red-600">{error}</p>}
+            <ErrorMessage message={error} title="Sign in failed" />
 
-            <button
-              disabled={loading}
-              className="w-full rounded-md bg-brownpos-600 px-4 py-2 font-medium text-white transition hover:bg-brownpos-700 disabled:opacity-50"
-            >
+            <Button type="submit" size="lg" disabled={loading} className="w-full">
               {loading ? "Signing in..." : "Login"}
-            </button>
+            </Button>
           </form>
 
-          <div className="mt-6 rounded-md bg-slate-100 p-3 text-xs text-slate-600">
-            Register user is available for ADMIN from the "Users/Register" menu after login.
+          <div className="mt-6 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-xs text-slate-600">
+            Staff accounts can be managed by an ADMIN under <span className="font-semibold text-slate-800">Staff & Users</span> after login.
           </div>
         </div>
       </div>

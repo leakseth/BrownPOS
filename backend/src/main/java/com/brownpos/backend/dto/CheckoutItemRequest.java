@@ -7,6 +7,8 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.util.List;
+
 @Data
 @NoArgsConstructor
 @AllArgsConstructor
@@ -19,4 +21,8 @@ public class CheckoutItemRequest {
     @NotNull(message = "Quantity is required.")
     @Min(value = 1, message = "Quantity must be at least 1.")
     private Integer quantity;
+
+    private String itemNote;
+
+    private List<Long> modifierOptionIds;
 }

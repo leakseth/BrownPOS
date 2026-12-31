@@ -29,8 +29,14 @@ export function AuthProvider({ children }) {
     const storedUser = localStorage.getItem(USER_KEY);
     const token = localStorage.getItem(TOKEN_KEY);
 
+    let hasStoredUser = false;
     if (storedUser) {
-      setUser(JSON.parse(storedUser));
+      try {
+        setUser(JSON.parse(storedUser));
+        hasStoredUser = true;
+      } catch {
+        localStorage.removeItem(USER_KEY);
+      }
     }
 
     if (!token) {
@@ -39,8 +45,12 @@ export function AuthProvider({ children }) {
     }
 
     refreshCurrentUser()
-      .catch(() => {
-        clearSession();
+      .catch((error) => {
+        // Only clear session on real auth rejection (401/403) or when no cached user exists.
+        // Network errors while offline keep the cached session active so offline POS keeps working.
+        if (error?.response || !hasStoredUser) {
+          clearSession();
+        }
       })
       .finally(() => setLoading(false));
   }, [clearSession, refreshCurrentUser]);

@@ -10,6 +10,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.authentication.DisabledException;
+import org.springframework.security.authentication.LockedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -48,6 +50,11 @@ public class GlobalExceptionHandler {
         return buildResponse(HttpStatus.UNAUTHORIZED, "Invalid email or password.", request.getRequestURI());
     }
 
+    @ExceptionHandler({DisabledException.class, LockedException.class})
+    public ResponseEntity<ErrorResponse> handleDisabledAccount(Exception ex, HttpServletRequest request) {
+        return buildResponse(HttpStatus.FORBIDDEN, "This account is deactivated. Please contact an administrator.", request.getRequestURI());
+    }
+
     @ExceptionHandler(AccessDeniedException.class)
     public ResponseEntity<ErrorResponse> handleAccessDenied(AccessDeniedException ex, HttpServletRequest request) {
         return buildResponse(HttpStatus.FORBIDDEN, "You do not have permission to perform this action.", request.getRequestURI());
@@ -68,11 +75,16 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<ErrorResponse> handleDataIntegrityViolation(DataIntegrityViolationException ex, HttpServletRequest request) {
+        String uri = request.getRequestURI();
         String message = "This record cannot be deleted because it is used by other data.";
-        if (request.getRequestURI().startsWith("/api/categories")) {
+        if (uri.startsWith("/api/categories")) {
             message = "This category cannot be deleted because it is used by products.";
+        } else if (uri.startsWith("/api/products")) {
+            message = "This product cannot be deleted because it is referenced by existing sales or inventory records. Set its status to INACTIVE instead.";
+        } else if (uri.startsWith("/api/customers")) {
+            message = "This customer cannot be deleted because they have existing sales records.";
         }
-        return buildResponse(HttpStatus.CONFLICT, message, request.getRequestURI());
+        return buildResponse(HttpStatus.CONFLICT, message, uri);
     }
 
     @ExceptionHandler(Exception.class)

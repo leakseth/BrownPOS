@@ -1,5 +1,6 @@
 package com.brownpos.backend.repository;
 
+import com.brownpos.backend.entity.FulfillmentStatus;
 import com.brownpos.backend.entity.Sale;
 import com.brownpos.backend.entity.SaleStatus;
 import com.brownpos.backend.entity.PaymentMethod;
@@ -37,6 +38,37 @@ public interface SaleRepository extends JpaRepository<Sale, Long> {
               AND s.status <> com.brownpos.backend.entity.SaleStatus.VOIDED
             """)
     long countNonVoidedSalesBetween(@Param("start") LocalDateTime start, @Param("end") LocalDateTime end);
+
+    @Query("""
+            SELECT s.saleDate AS saleDate, s.total AS total FROM Sale s
+            WHERE s.saleDate BETWEEN :start AND :end
+              AND s.status <> com.brownpos.backend.entity.SaleStatus.VOIDED
+            """)
+    List<SaleDateTotalView> findNonVoidedSaleDateTotalsBetween(
+            @Param("start") LocalDateTime start,
+            @Param("end") LocalDateTime end
+    );
+
+    interface SaleDateTotalView {
+        LocalDateTime getSaleDate();
+
+        BigDecimal getTotal();
+    }
+
+    @Query("SELECT COALESCE(MAX(s.queueNumber), 0) FROM Sale s WHERE s.saleDate BETWEEN :start AND :end")
+    Integer findMaxQueueNumberBetween(@Param("start") LocalDateTime start, @Param("end") LocalDateTime end);
+
+    @Query("""
+            SELECT s FROM Sale s
+            WHERE s.status <> com.brownpos.backend.entity.SaleStatus.VOIDED
+              AND s.fulfillmentStatus IN :statuses
+              AND s.saleDate >= :since
+            ORDER BY s.saleDate ASC
+            """)
+    List<Sale> findKitchenOrders(
+            @Param("statuses") List<FulfillmentStatus> statuses,
+            @Param("since") LocalDateTime since
+    );
 
     @Query("""
             SELECT s FROM Sale s

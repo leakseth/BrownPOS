@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS users (
     name VARCHAR(100) NOT NULL,
     email VARCHAR(100) NOT NULL UNIQUE,
     password VARCHAR(255) NOT NULL,
+    pin_hash VARCHAR(255) NULL,
     active BOOLEAN NOT NULL DEFAULT TRUE,
     created_date DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_date DATETIME NULL,
@@ -40,12 +41,16 @@ CREATE TABLE IF NOT EXISTS products (
     stock_quantity INT NOT NULL DEFAULT 0,
     reorder_level INT NOT NULL DEFAULT 5,
     sku VARCHAR(80) NOT NULL UNIQUE,
+    barcode VARCHAR(80) NULL,
+    description VARCHAR(500) NULL,
+    image_url VARCHAR(500) NULL,
     status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
     created_date DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_date DATETIME NULL,
     KEY idx_products_category_id (category_id),
     KEY idx_products_status (status),
     KEY idx_products_name (name),
+    KEY idx_products_barcode (barcode),
     KEY idx_products_stock_quantity (stock_quantity),
     CONSTRAINT fk_products_category FOREIGN KEY (category_id) REFERENCES categories (id)
 );
@@ -103,6 +108,11 @@ CREATE TABLE IF NOT EXISTS sales (
     void_reason VARCHAR(255) NULL,
     voided_at DATETIME NULL,
     payment_method VARCHAR(30) NOT NULL,
+    order_type VARCHAR(20) NOT NULL DEFAULT 'TAKEAWAY',
+    table_number VARCHAR(30) NULL,
+    queue_number INT NULL,
+    fulfillment_status VARCHAR(20) NOT NULL DEFAULT 'NEW',
+    fulfilled_at DATETIME NULL,
     note VARCHAR(255) NULL,
     sale_date DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     KEY idx_sales_sale_date (sale_date),
@@ -125,6 +135,10 @@ CREATE TABLE IF NOT EXISTS sale_items (
     quantity INT NOT NULL,
     refunded_quantity INT NOT NULL DEFAULT 0,
     line_total DECIMAL(12, 2) NOT NULL,
+    item_note VARCHAR(255) NULL,
+    modifiers_summary VARCHAR(500) NULL,
+    modifiers_price_delta DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+    cost_price_snapshot DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
     KEY idx_sale_items_sale_id (sale_id),
     KEY idx_sale_items_product_id (product_id),
     CONSTRAINT fk_sale_items_sale FOREIGN KEY (sale_id) REFERENCES sales (id),
@@ -171,6 +185,25 @@ CREATE TABLE IF NOT EXISTS payment_transactions (
     KEY idx_payment_transactions_method_status (payment_method, status),
     CONSTRAINT fk_payment_transactions_sale FOREIGN KEY (sale_id) REFERENCES sales (id),
     CONSTRAINT fk_payment_transactions_user FOREIGN KEY (recorded_by) REFERENCES users (id)
+);
+
+CREATE TABLE IF NOT EXISTS aba_qr_payments (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    merchant_ref_no VARCHAR(120) NOT NULL UNIQUE,
+    aba_transaction_id VARCHAR(120) NULL,
+    order_number VARCHAR(120) NULL,
+    amount DECIMAL(12, 2) NOT NULL,
+    currency VARCHAR(10) NOT NULL,
+    qr_text TEXT NULL,
+    payment_status VARCHAR(30) NOT NULL DEFAULT 'PENDING',
+    callback_payload TEXT NULL,
+    latest_status_payload TEXT NULL,
+    verified_at DATETIME NULL,
+    expires_at DATETIME NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    KEY idx_aba_qr_payments_aba_txn (aba_transaction_id),
+    KEY idx_aba_qr_payments_status (payment_status)
 );
 
 CREATE TABLE IF NOT EXISTS refunds (
@@ -273,6 +306,63 @@ CREATE TABLE IF NOT EXISTS store_settings (
     CONSTRAINT fk_store_settings_user FOREIGN KEY (updated_by) REFERENCES users (id)
 );
 
+CREATE TABLE IF NOT EXISTS held_orders (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    label VARCHAR(100) NOT NULL,
+    order_type VARCHAR(20) NOT NULL DEFAULT 'TAKEAWAY',
+    table_number VARCHAR(30) NULL,
+    customer_id BIGINT NULL,
+    tax_rate DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+    discount_type VARCHAR(20) NOT NULL DEFAULT 'FIXED',
+    discount_value DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+    note VARCHAR(255) NULL,
+    items_json TEXT NOT NULL,
+    total_items INT NOT NULL DEFAULT 0,
+    estimated_total DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+    created_by BIGINT NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    KEY idx_held_orders_created_at (created_at),
+    KEY idx_held_orders_created_by (created_by),
+    CONSTRAINT fk_held_orders_customer FOREIGN KEY (customer_id) REFERENCES customers (id),
+    CONSTRAINT fk_held_orders_user FOREIGN KEY (created_by) REFERENCES users (id)
+);
+
+CREATE TABLE IF NOT EXISTS modifier_groups (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(100) NOT NULL UNIQUE,
+    selection_type VARCHAR(20) NOT NULL DEFAULT 'SINGLE',
+    required BOOLEAN NOT NULL DEFAULT FALSE,
+    sort_order INT NOT NULL DEFAULT 0,
+    status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
+    created_date DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_date DATETIME NULL,
+    KEY idx_modifier_groups_status (status),
+    KEY idx_modifier_groups_sort (sort_order)
+);
+
+CREATE TABLE IF NOT EXISTS modifier_options (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    group_id BIGINT NOT NULL,
+    name VARCHAR(100) NOT NULL,
+    price_delta DECIMAL(12, 2) NOT NULL DEFAULT 0.00,
+    is_default BOOLEAN NOT NULL DEFAULT FALSE,
+    sort_order INT NOT NULL DEFAULT 0,
+    status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
+    UNIQUE KEY uk_modifier_options_group_name (group_id, name),
+    KEY idx_modifier_options_group_id (group_id),
+    CONSTRAINT fk_modifier_options_group FOREIGN KEY (group_id) REFERENCES modifier_groups (id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS category_modifier_groups (
+    category_id BIGINT NOT NULL,
+    modifier_group_id BIGINT NOT NULL,
+    PRIMARY KEY (category_id, modifier_group_id),
+    KEY idx_cmg_modifier_group (modifier_group_id),
+    CONSTRAINT fk_cmg_category FOREIGN KEY (category_id) REFERENCES categories (id) ON DELETE CASCADE,
+    CONSTRAINT fk_cmg_modifier_group FOREIGN KEY (modifier_group_id) REFERENCES modifier_groups (id) ON DELETE CASCADE
+);
+
 -- ---------------------------------------------------------------------------
 -- Compatibility migration for existing databases created by older schema.
 -- This keeps startup idempotent and prevents runtime 500 errors caused by
@@ -294,6 +384,15 @@ SET @exists := (
     WHERE table_schema = DATABASE() AND table_name = 'users' AND column_name = 'last_login_at'
 );
 SET @sql := IF(@exists = 0, 'ALTER TABLE users ADD COLUMN last_login_at DATETIME NULL', 'SELECT 1');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @exists := (
+    SELECT COUNT(*) FROM information_schema.columns
+    WHERE table_schema = DATABASE() AND table_name = 'users' AND column_name = 'pin_hash'
+);
+SET @sql := IF(@exists = 0, 'ALTER TABLE users ADD COLUMN pin_hash VARCHAR(255) NULL', 'SELECT 1');
 PREPARE stmt FROM @sql;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
@@ -332,6 +431,33 @@ SET @exists := (
     WHERE table_schema = DATABASE() AND table_name = 'products' AND column_name = 'updated_date'
 );
 SET @sql := IF(@exists = 0, 'ALTER TABLE products ADD COLUMN updated_date DATETIME NULL', 'SELECT 1');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @exists := (
+    SELECT COUNT(*) FROM information_schema.columns
+    WHERE table_schema = DATABASE() AND table_name = 'products' AND column_name = 'barcode'
+);
+SET @sql := IF(@exists = 0, 'ALTER TABLE products ADD COLUMN barcode VARCHAR(80) NULL', 'SELECT 1');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @exists := (
+    SELECT COUNT(*) FROM information_schema.columns
+    WHERE table_schema = DATABASE() AND table_name = 'products' AND column_name = 'description'
+);
+SET @sql := IF(@exists = 0, 'ALTER TABLE products ADD COLUMN description VARCHAR(500) NULL', 'SELECT 1');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @exists := (
+    SELECT COUNT(*) FROM information_schema.columns
+    WHERE table_schema = DATABASE() AND table_name = 'products' AND column_name = 'image_url'
+);
+SET @sql := IF(@exists = 0, 'ALTER TABLE products ADD COLUMN image_url VARCHAR(500) NULL', 'SELECT 1');
 PREPARE stmt FROM @sql;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
@@ -428,6 +554,51 @@ PREPARE stmt FROM @sql;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 
+SET @exists := (
+    SELECT COUNT(*) FROM information_schema.columns
+    WHERE table_schema = DATABASE() AND table_name = 'sales' AND column_name = 'order_type'
+);
+SET @sql := IF(@exists = 0, 'ALTER TABLE sales ADD COLUMN order_type VARCHAR(20) NOT NULL DEFAULT ''TAKEAWAY''', 'SELECT 1');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @exists := (
+    SELECT COUNT(*) FROM information_schema.columns
+    WHERE table_schema = DATABASE() AND table_name = 'sales' AND column_name = 'table_number'
+);
+SET @sql := IF(@exists = 0, 'ALTER TABLE sales ADD COLUMN table_number VARCHAR(30) NULL', 'SELECT 1');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @exists := (
+    SELECT COUNT(*) FROM information_schema.columns
+    WHERE table_schema = DATABASE() AND table_name = 'sales' AND column_name = 'queue_number'
+);
+SET @sql := IF(@exists = 0, 'ALTER TABLE sales ADD COLUMN queue_number INT NULL', 'SELECT 1');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @exists := (
+    SELECT COUNT(*) FROM information_schema.columns
+    WHERE table_schema = DATABASE() AND table_name = 'sales' AND column_name = 'fulfillment_status'
+);
+SET @sql := IF(@exists = 0, 'ALTER TABLE sales ADD COLUMN fulfillment_status VARCHAR(20) NOT NULL DEFAULT ''COMPLETED''', 'SELECT 1');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @exists := (
+    SELECT COUNT(*) FROM information_schema.columns
+    WHERE table_schema = DATABASE() AND table_name = 'sales' AND column_name = 'fulfilled_at'
+);
+SET @sql := IF(@exists = 0, 'ALTER TABLE sales ADD COLUMN fulfilled_at DATETIME NULL', 'SELECT 1');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
 -- sale_items
 SET @exists := (
     SELECT COUNT(*) FROM information_schema.columns
@@ -437,6 +608,47 @@ SET @sql := IF(@exists = 0, 'ALTER TABLE sale_items ADD COLUMN refunded_quantity
 PREPARE stmt FROM @sql;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
+
+SET @exists := (
+    SELECT COUNT(*) FROM information_schema.columns
+    WHERE table_schema = DATABASE() AND table_name = 'sale_items' AND column_name = 'item_note'
+);
+SET @sql := IF(@exists = 0, 'ALTER TABLE sale_items ADD COLUMN item_note VARCHAR(255) NULL', 'SELECT 1');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @exists := (
+    SELECT COUNT(*) FROM information_schema.columns
+    WHERE table_schema = DATABASE() AND table_name = 'sale_items' AND column_name = 'modifiers_summary'
+);
+SET @sql := IF(@exists = 0, 'ALTER TABLE sale_items ADD COLUMN modifiers_summary VARCHAR(500) NULL', 'SELECT 1');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @exists := (
+    SELECT COUNT(*) FROM information_schema.columns
+    WHERE table_schema = DATABASE() AND table_name = 'sale_items' AND column_name = 'modifiers_price_delta'
+);
+SET @sql := IF(@exists = 0, 'ALTER TABLE sale_items ADD COLUMN modifiers_price_delta DECIMAL(12,2) NOT NULL DEFAULT 0.00', 'SELECT 1');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @exists := (
+    SELECT COUNT(*) FROM information_schema.columns
+    WHERE table_schema = DATABASE() AND table_name = 'sale_items' AND column_name = 'cost_price_snapshot'
+);
+SET @sql := IF(@exists = 0, 'ALTER TABLE sale_items ADD COLUMN cost_price_snapshot DECIMAL(12,2) NOT NULL DEFAULT 0.00', 'SELECT 1');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+UPDATE sale_items si
+JOIN products p ON p.id = si.product_id
+SET si.cost_price_snapshot = COALESCE(p.cost_price, 0.00)
+WHERE si.cost_price_snapshot = 0.00 AND p.cost_price IS NOT NULL AND p.cost_price > 0;
 
 -- payments
 SET @exists := (

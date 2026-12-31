@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { saleApi } from "../api/saleApi";
+import { useAuth } from "../context/AuthContext";
+import { useStoreSettings } from "../context/StoreSettingsContext";
 import Button from "../components/Button";
 import ErrorMessage from "../components/ErrorMessage";
 import FilterCard from "../components/FilterCard";
@@ -11,7 +13,7 @@ import Select from "../components/Select";
 import StatusBadge from "../components/StatusBadge";
 import Table from "../components/Table";
 import { formatCurrency, formatDateTime } from "../utils/format";
-import { formatPaymentMethod, formatSaleStatus } from "../utils/formatters";
+import { formatOrderType, formatPaymentMethod, formatQueueNumber, formatSaleStatus } from "../utils/formatters";
 import { normalizePageResponse } from "../utils/pageResponse";
 
 const initialFilters = {
@@ -40,7 +42,18 @@ const statusOptions = [
   { value: "REFUNDED", label: "Refunded" }
 ];
 
+function toIsoDateTime(localValue) {
+  if (!localValue) {
+    return undefined;
+  }
+  return localValue.length === 16 ? `${localValue}:00` : localValue;
+}
+
 function SalesHistoryPage() {
+  const { user } = useAuth();
+  const { settings } = useStoreSettings();
+  const isAdmin = user?.role === "ADMIN";
+  const currencyCode = settings?.currency || "USD";
   const [filters, setFilters] = useState({ ...initialFilters });
   const [appliedFilters, setAppliedFilters] = useState({ ...initialFilters });
   const [page, setPage] = useState(0);
@@ -68,11 +81,11 @@ function SalesHistoryPage() {
       const params = {
         page,
         size,
-        from: appliedFilters.from || undefined,
-        to: appliedFilters.to || undefined,
+        from: toIsoDateTime(appliedFilters.from),
+        to: toIsoDateTime(appliedFilters.to),
         paymentMethod: appliedFilters.paymentMethod || undefined,
         status: appliedFilters.status || undefined,
-        cashierId: appliedFilters.cashierId ? Number(appliedFilters.cashierId) : undefined
+        cashierId: isAdmin && appliedFilters.cashierId ? Number(appliedFilters.cashierId) : undefined
       };
 
       const response = await saleApi.getSales(params);
@@ -118,7 +131,22 @@ function SalesHistoryPage() {
     {
       key: "orderNumber",
       title: "Order #",
-      render: (sale) => <span className="font-medium text-slate-800">{sale.orderNumber}</span>
+      render: (sale) => (
+        <div>
+          <p className="font-medium text-slate-800">
+            {sale.orderNumber}
+            {sale.queueNumber ? (
+              <span className="ml-1.5 rounded-full bg-brownpos-50 px-1.5 py-0.5 text-[10px] font-bold text-brownpos-700">
+                {formatQueueNumber(sale.queueNumber)}
+              </span>
+            ) : null}
+          </p>
+          <p className="text-[11px] text-slate-500">
+            {formatOrderType(sale.orderType)}
+            {sale.tableNumber ? ` · Table ${sale.tableNumber}` : ""}
+          </p>
+        </div>
+      )
     },
     {
       key: "customerName",
@@ -135,7 +163,7 @@ function SalesHistoryPage() {
       title: "Total",
       className: "text-right",
       cellClassName: "text-right font-semibold",
-      render: (sale) => formatCurrency(sale.total)
+      render: (sale) => formatCurrency(sale.total, currencyCode)
     },
     {
       key: "status",
@@ -191,14 +219,16 @@ function SalesHistoryPage() {
             value={filters.to}
             onChange={(event) => setFilters((prev) => ({ ...prev, to: event.target.value }))}
           />
-          <Input
-            label="Cashier ID"
-            type="number"
-            min={1}
-            value={filters.cashierId}
-            onChange={(event) => setFilters((prev) => ({ ...prev, cashierId: event.target.value }))}
-            placeholder="Optional"
-          />
+          {isAdmin && (
+            <Input
+              label="Cashier ID"
+              type="number"
+              min={1}
+              value={filters.cashierId}
+              onChange={(event) => setFilters((prev) => ({ ...prev, cashierId: event.target.value }))}
+              placeholder="Optional"
+            />
+          )}
           <Select
             label="Payment Method"
             value={filters.paymentMethod}
@@ -214,14 +244,14 @@ function SalesHistoryPage() {
             placeholder="All statuses"
           />
           <label className="block text-sm">
-            <span className="mb-1 block font-medium text-slate-700">Page Size</span>
+            <span className="mb-1.5 block text-xs font-semibold text-slate-700">Page Size</span>
             <select
               value={size}
               onChange={(event) => {
                 setPage(0);
                 setSize(Number(event.target.value));
               }}
-              className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-brownpos-500 focus:outline-none"
+              className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 transition focus:border-brownpos-500 focus:outline-none focus:ring-2 focus:ring-brownpos-200/70"
             >
               <option value={10}>10</option>
               <option value={20}>20</option>

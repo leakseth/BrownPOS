@@ -17,4 +17,6 @@ public class VoidSaleRequest {
 
     @Builder.Default
     private Boolean returnStock = true;
+
+    private String managerPin;
 }

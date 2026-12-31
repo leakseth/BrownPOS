@@ -7,8 +7,10 @@ import com.brownpos.backend.entity.CashMovement;
 import com.brownpos.backend.entity.CashMovementType;
 import com.brownpos.backend.entity.CashSession;
 import com.brownpos.backend.entity.CashSessionStatus;
+import com.brownpos.backend.entity.RoleName;
 import com.brownpos.backend.entity.User;
 import com.brownpos.backend.exception.BadRequestException;
+import com.brownpos.backend.exception.ForbiddenException;
 import com.brownpos.backend.exception.ResourceNotFoundException;
 import com.brownpos.backend.repository.CashMovementRepository;
 import com.brownpos.backend.repository.CashSessionRepository;
@@ -43,8 +45,21 @@ public class CashMovementServiceImpl implements CashMovementService {
                                                                String type,
                                                                LocalDateTime from,
                                                                LocalDateTime to) {
+        return getCashMovements(pageable, cashSessionId, null, type, from, to);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public PageResponse<CashMovementResponse> getCashMovements(Pageable pageable,
+                                                               Long cashSessionId,
+                                                               Long cashierId,
+                                                               String type,
+                                                               LocalDateTime from,
+                                                               LocalDateTime to) {
         CashMovementType movementType = parseMovementTypeNullable(type);
-        Page<CashMovement> page = cashMovementRepository.findCashMovements(cashSessionId, movementType, from, to, pageable);
+        Page<CashMovement> page = cashierId == null
+                ? cashMovementRepository.findCashMovements(cashSessionId, movementType, from, to, pageable)
+                : cashMovementRepository.findCashMovementsForCashier(cashSessionId, cashierId, movementType, from, to, pageable);
         return PageResponse.from(page.map(this::toResponse));
     }
 
@@ -89,6 +104,10 @@ public class CashMovementServiceImpl implements CashMovementService {
                     .orElseThrow(() -> new ResourceNotFoundException("Cash session not found with ID: " + request.getCashSessionId()));
             if (session.getStatus() != CashSessionStatus.OPEN) {
                 throw new BadRequestException("Cash movement can be created only on an open cash session.");
+            }
+            boolean isAdmin = actor.getRole() != null && actor.getRole().getName() == RoleName.ADMIN;
+            if (!isAdmin && session.getCashier() != null && !session.getCashier().getId().equals(actor.getId())) {
+                throw new ForbiddenException("You are not allowed to add cash movements to another cashier's session.");
             }
             return session;
         }

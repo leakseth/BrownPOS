@@ -1,5 +1,10 @@
 import { useState } from "react";
 import { useAuth } from "../context/AuthContext";
+import Button from "../components/Button";
+import ErrorMessage from "../components/ErrorMessage";
+import Input from "../components/Input";
+import PageHeader from "../components/PageHeader";
+import Select from "../components/Select";
 
 const initialForm = {
   name: "",
@@ -38,72 +43,66 @@ function RegisterPage() {
   };
 
   return (
-    <section className="max-w-3xl">
-      <div className="rounded-2xl border border-brownpos-100 bg-white p-6 shadow-soft md:p-8">
-        <h1 className="text-xl font-semibold text-ink">Register User</h1>
-        <p className="mt-1 text-sm text-slate-500">Only ADMIN users can create new cashier/admin accounts.</p>
+    <section className="max-w-3xl space-y-5">
+      <PageHeader
+        title="Register User"
+        subtitle="Only ADMIN users can create new cashier or admin accounts."
+      />
 
-        <form onSubmit={onSubmit} className="mt-6 grid gap-4 md:grid-cols-2">
-          <label className="text-sm md:col-span-2">
-            <span className="mb-1 block font-medium text-slate-700">Full Name</span>
-            <input
-              name="name"
-              value={form.name}
-              onChange={onChange}
-              required
-              className="w-full rounded-md border border-slate-300 px-3 py-2 focus:border-brownpos-500 focus:outline-none"
-            />
-          </label>
+      {success && (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-700">
+          {success}
+        </div>
+      )}
+      <ErrorMessage message={error} />
 
-          <label className="text-sm">
-            <span className="mb-1 block font-medium text-slate-700">Email</span>
-            <input
-              type="email"
-              name="email"
-              value={form.email}
-              onChange={onChange}
-              required
-              className="w-full rounded-md border border-slate-300 px-3 py-2 focus:border-brownpos-500 focus:outline-none"
-            />
-          </label>
+      <div className="rounded-2xl border border-brownpos-200/80 bg-white p-6">
+        <form onSubmit={onSubmit} className="grid gap-4 md:grid-cols-2">
+          <Input
+            label="Full Name"
+            name="name"
+            value={form.name}
+            onChange={onChange}
+            required
+            className="md:col-span-2"
+          />
 
-          <label className="text-sm">
-            <span className="mb-1 block font-medium text-slate-700">Role</span>
-            <select
-              name="role"
-              value={form.role}
-              onChange={onChange}
-              className="w-full rounded-md border border-slate-300 px-3 py-2 focus:border-brownpos-500 focus:outline-none"
-            >
-              <option value="CASHIER">Cashier</option>
-              <option value="ADMIN">Admin</option>
-            </select>
-          </label>
+          <Input
+            label="Email"
+            type="email"
+            name="email"
+            value={form.email}
+            onChange={onChange}
+            required
+          />
 
-          <label className="text-sm md:col-span-2">
-            <span className="mb-1 block font-medium text-slate-700">Password</span>
-            <input
-              type="password"
-              name="password"
-              value={form.password}
-              onChange={onChange}
-              required
-              minLength={6}
-              className="w-full rounded-md border border-slate-300 px-3 py-2 focus:border-brownpos-500 focus:outline-none"
-            />
-          </label>
+          <Select
+            label="Role"
+            name="role"
+            value={form.role}
+            onChange={onChange}
+            options={[
+              { value: "CASHIER", label: "Cashier" },
+              { value: "ADMIN", label: "Admin" }
+            ]}
+            required
+          />
 
-          {error && <p className="text-sm text-red-600 md:col-span-2">{error}</p>}
-          {success && <p className="text-sm text-emerald-700 md:col-span-2">{success}</p>}
+          <Input
+            label="Password"
+            type="password"
+            name="password"
+            value={form.password}
+            onChange={onChange}
+            required
+            minLength={6}
+            className="md:col-span-2"
+          />
 
-          <div className="md:col-span-2">
-            <button
-              type="submit"
-              disabled={loading}
-              className="rounded-md bg-brownpos-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-brownpos-700 disabled:opacity-50"
-            >
+          <div className="pt-1 md:col-span-2">
+            <Button type="submit" disabled={loading}>
               {loading ? "Creating user..." : "Register User"}
-            </button>
+            </Button>
           </div>
         </form>
       </div>

@@ -58,7 +58,11 @@ function CashMovementModal({
       return "Movement type is required.";
     }
     const amount = Number(form.amount);
-    if (!Number.isFinite(amount) || amount <= 0) {
+    if (form.movementType === "ADJUSTMENT") {
+      if (!Number.isFinite(amount) || amount === 0) {
+        return "Adjustment amount must be non-zero (positive to add, negative to deduct).";
+      }
+    } else if (!Number.isFinite(amount) || amount <= 0) {
       return "Amount must be greater than zero.";
     }
     if (!String(form.reason || "").trim()) {
@@ -100,11 +104,16 @@ function CashMovementModal({
         <Input
           label="Amount"
           type="number"
-          min={0.01}
+          min={form.movementType === "ADJUSTMENT" ? undefined : 0.01}
           step="0.01"
           value={form.amount}
           onChange={(event) => setForm((prev) => ({ ...prev, amount: event.target.value }))}
-          placeholder="Enter amount"
+          placeholder={form.movementType === "ADJUSTMENT" ? "e.g. 5.00 or -5.00" : "Enter amount"}
+          helperText={
+            form.movementType === "ADJUSTMENT"
+              ? "Use positive (+) to add cash or negative (-) to subtract cash."
+              : undefined
+          }
         />
 
         <Select
@@ -121,7 +130,7 @@ function CashMovementModal({
             value={form.reason}
             onChange={(event) => setForm((prev) => ({ ...prev, reason: event.target.value }))}
             rows={3}
-            className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-brownpos-500 focus:outline-none"
+            className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 transition focus:border-brownpos-500 focus:outline-none focus:ring-2 focus:ring-brownpos-200/70"
             placeholder="Describe this cash movement"
           />
         </label>

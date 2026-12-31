@@ -15,5 +15,11 @@ public interface AbaPaymentService {
 
     AbaCallbackResponse handleCallback(Map<String, Object> payload, String callbackSignature);
 
+    default AbaCallbackResponse handleCallback(Map<String, Object> payload, String rawBody, String callbackSignature) {
+        return handleCallback(payload, callbackSignature);
+    }
+
     AbaPaymentStatusResponse verifyPaymentForCheckout(String transactionId, BigDecimal expectedAmount);
+
+    AbaPaymentStatusResponse simulateMockPayment(String transactionId, String targetStatus);
 }

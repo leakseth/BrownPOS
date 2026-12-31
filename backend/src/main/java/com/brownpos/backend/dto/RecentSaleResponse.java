@@ -14,8 +14,10 @@ import java.time.LocalDateTime;
 @Builder
 public class RecentSaleResponse {
 
+    private Long id;
     private String orderNumber;
     private BigDecimal total;
     private String paymentMethod;
+    private String status;
     private LocalDateTime saleDate;
 }

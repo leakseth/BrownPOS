@@ -43,4 +43,4 @@ api.interceptors.response.use(
 );
 
 export default api;
-export { TOKEN_KEY, USER_KEY, UNAUTHORIZED_EVENT };
+export { API_BASE_URL, TOKEN_KEY, USER_KEY, UNAUTHORIZED_EVENT };

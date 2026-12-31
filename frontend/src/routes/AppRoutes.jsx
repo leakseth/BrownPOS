@@ -13,6 +13,11 @@ import CashSessionsPage from "../pages/CashSessionsPage";
 import CashMovementsPage from "../pages/CashMovementsPage";
 import AuditLogsPage from "../pages/AuditLogsPage";
 import StoreSettingsPage from "../pages/StoreSettingsPage";
+import UsersPage from "../pages/UsersPage";
+import ReportsPage from "../pages/ReportsPage";
+import ModifiersPage from "../pages/ModifiersPage";
+import KitchenDisplayPage from "../pages/KitchenDisplayPage";
+import CustomerDisplayPage from "../pages/CustomerDisplayPage";
 import MainLayout from "../layouts/MainLayout";
 import ProtectedRoute from "./ProtectedRoute";
 import PublicRoute from "./PublicRoute";
@@ -25,10 +30,12 @@ function AppRoutes() {
       </Route>
 
       <Route element={<ProtectedRoute />}>
+        <Route path="/display" element={<CustomerDisplayPage />} />
         <Route element={<MainLayout />}>
           <Route path="/" element={<Navigate to="/dashboard" replace />} />
           <Route path="/dashboard" element={<DashboardPage />} />
           <Route path="/pos" element={<POSPage />} />
+          <Route path="/kitchen" element={<KitchenDisplayPage />} />
           <Route path="/products" element={<ProductsPage />} />
           <Route path="/categories" element={<CategoriesPage />} />
           <Route path="/customers" element={<CustomersPage />} />
@@ -37,10 +44,13 @@ function AppRoutes() {
           <Route path="/inventory" element={<InventoryPage />} />
           <Route path="/cash-sessions" element={<CashSessionsPage />} />
           <Route path="/cash-movements" element={<CashMovementsPage />} />
-          <Route path="/audit-logs" element={<AuditLogsPage />} />
-          <Route path="/store-settings" element={<StoreSettingsPage />} />
+          <Route path="/reports" element={<ReportsPage />} />
 
           <Route element={<ProtectedRoute roles={["ADMIN"]} />}>
+            <Route path="/modifiers" element={<ModifiersPage />} />
+            <Route path="/audit-logs" element={<AuditLogsPage />} />
+            <Route path="/store-settings" element={<StoreSettingsPage />} />
+            <Route path="/users" element={<UsersPage />} />
             <Route path="/users/register" element={<RegisterPage />} />
           </Route>
         </Route>

@@ -25,7 +25,7 @@ public class AbaPaywayProperties {
     private String qrNullHashMode = "empty";
     private boolean qrHashIncludeReturnParams = false;
     private boolean qrHashIncludeLifetime = false;
-    private String qrHashStrategy = "posted-order";
+    private String qrHashStrategy = "official-qr-order";
     private String qrHashCallbackMode = "posted";
     private String qrHashItemsMode = "posted";
     private String qrAmountMode = "decimal-trim";
@@ -36,6 +36,10 @@ public class AbaPaywayProperties {
 
     public boolean isSandboxMode() {
         return "sandbox".equalsIgnoreCase(String.valueOf(mode).trim());
+    }
+
+    public boolean isMockMode() {
+        return "mock".equalsIgnoreCase(String.valueOf(mode).trim());
     }
 
     public boolean hasRequiredCredentials() {
@@ -140,7 +144,7 @@ public class AbaPaywayProperties {
 
     public String normalizedQrHashStrategy() {
         if (!StringUtils.hasText(qrHashStrategy)) {
-            return "posted-order";
+            return "official-qr-order";
         }
         String normalized = qrHashStrategy.trim().toLowerCase();
         if ("qr-current-order".equals(normalized)) {
@@ -149,14 +153,15 @@ public class AbaPaywayProperties {
         if ("qr-core-order".equals(normalized)) {
             return "docs-core-order";
         }
-        if ("posted-order".equals(normalized)
+        if ("official-qr-order".equals(normalized)
+                || "posted-order".equals(normalized)
                 || "current-order".equals(normalized)
                 || "docs-core-order".equals(normalized)
                 || "docs-sample-order".equals(normalized)
                 || "alphabetical-order".equals(normalized)) {
             return normalized;
         }
-        return "posted-order";
+        return "official-qr-order";
     }
 
     public String normalizedQrAmountMode() {

@@ -23,12 +23,25 @@ public interface SaleItemRepository extends JpaRepository<SaleItem, Long> {
             WHERE s.saleDate BETWEEN :start AND :end
               AND s.status <> com.brownpos.backend.entity.SaleStatus.VOIDED
             GROUP BY si.product.id, si.productNameSnapshot
+            HAVING COALESCE(SUM(si.quantity - si.refundedQuantity), 0) > 0
             ORDER BY COALESCE(SUM(si.quantity - si.refundedQuantity), 0) DESC
             """)
     List<BestSellingProductView> findBestSellingProducts(
             @Param("start") LocalDateTime start,
             @Param("end") LocalDateTime end,
             Pageable pageable
+    );
+
+    @Query("""
+            SELECT COALESCE(SUM((si.quantity - si.refundedQuantity) * si.costPriceSnapshot), 0)
+            FROM SaleItem si
+            JOIN si.sale s
+            WHERE s.saleDate BETWEEN :start AND :end
+              AND s.status <> com.brownpos.backend.entity.SaleStatus.VOIDED
+            """)
+    BigDecimal sumNetCostBetween(
+            @Param("start") LocalDateTime start,
+            @Param("end") LocalDateTime end
     );
 
     interface BestSellingProductView {

@@ -9,4 +9,8 @@ public interface StoreSettingService {
     StoreSettingResponse updateSettings(StoreSettingRequest request, String actorEmail);
 
     StoreSettingResponse updateSettingByKey(String key, String value, String actorEmail);
+
+    boolean isManagerPinRequired();
+
+    boolean isBlindCashCloseEnabled();
 }

@@ -190,14 +190,14 @@ function AuditLogsPage() {
           </div>
 
           <label className="sm:col-start-4 block text-sm">
-            <span className="mb-1 block font-medium text-slate-700">Page Size</span>
+            <span className="mb-1.5 block text-xs font-semibold text-slate-700">Page Size</span>
             <select
               value={size}
               onChange={(event) => {
                 setPage(0);
                 setSize(Number(event.target.value));
               }}
-              className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-brownpos-500 focus:outline-none"
+              className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 transition focus:border-brownpos-500 focus:outline-none focus:ring-2 focus:ring-brownpos-200/70"
             >
               <option value={10}>10</option>
               <option value={20}>20</option>

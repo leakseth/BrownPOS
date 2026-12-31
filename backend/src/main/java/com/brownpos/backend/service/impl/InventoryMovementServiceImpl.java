@@ -68,7 +68,14 @@ public class InventoryMovementServiceImpl implements InventoryMovementService {
         Product product = productRepository.findById(request.getProductId())
                 .orElseThrow(() -> new ResourceNotFoundException("Product not found with ID: " + request.getProductId()));
 
+        if (request.getQuantity() == null || request.getQuantity() <= 0) {
+            throw new BadRequestException("Adjustment quantity must be greater than zero.");
+        }
+
         String type = request.getAdjustmentType().trim().toUpperCase();
+        String normalizedReason = StringUtils.hasText(request.getReason())
+                ? request.getReason().trim()
+                : "Manual stock adjustment";
         int before = product.getStockQuantity();
         int delta;
         if ("IN".equals(type)) {
@@ -95,7 +102,7 @@ public class InventoryMovementServiceImpl implements InventoryMovementService {
                 after,
                 "ADJUSTMENT",
                 null,
-                request.getReason() + " (" + type + ")",
+                normalizedReason + " (" + type + ")",
                 null,
                 actor
         );

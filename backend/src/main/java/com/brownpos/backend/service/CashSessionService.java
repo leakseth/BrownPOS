@@ -24,6 +24,13 @@ public interface CashSessionService {
                                                   LocalDateTime from,
                                                   LocalDateTime to);
 
+    PageResponse<CashSessionResponse> getSessions(Pageable pageable,
+                                                  Long cashierId,
+                                                  String status,
+                                                  LocalDateTime from,
+                                                  LocalDateTime to,
+                                                  boolean hideOpenExpected);
+
     CashSession findOpenSessionByCashier(User cashier);
 
     void recordCashSaleIfApplicable(CashSession cashSession, BigDecimal cashAmount, User actor, Long saleId);

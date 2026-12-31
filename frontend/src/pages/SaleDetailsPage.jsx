@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { saleApi } from "../api/saleApi";
 import { storeSettingApi } from "../api/storeSettingApi";
+import { useStoreSettings } from "../context/StoreSettingsContext";
 import Button from "../components/Button";
 import ErrorMessage from "../components/ErrorMessage";
 import Loading from "../components/Loading";
@@ -11,12 +12,21 @@ import RefundModal from "../components/RefundModal";
 import StatusBadge from "../components/StatusBadge";
 import VoidSaleModal from "../components/VoidSaleModal";
 import { formatCurrency, formatDateTime } from "../utils/format";
-import { formatPaymentMethod, formatPaymentStatus, formatSaleStatus } from "../utils/formatters";
+import {
+  formatOrderType,
+  formatPaymentMethod,
+  formatPaymentStatus,
+  formatQueueNumber,
+  formatSaleStatus
+} from "../utils/formatters";
 
 function SaleDetailsPage() {
   const { id } = useParams();
+  const { settings: contextStoreSettings } = useStoreSettings();
   const [sale, setSale] = useState(null);
   const [storeSettings, setStoreSettings] = useState(null);
+  const resolvedStoreSettings = storeSettings || contextStoreSettings;
+  const currencyCode = resolvedStoreSettings?.currency || "USD";
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
@@ -139,14 +149,23 @@ function SaleDetailsPage() {
         }
       />
 
-      {successMessage && <div className="rounded-md bg-emerald-50 p-3 text-sm text-emerald-700">{successMessage}</div>}
+      {successMessage && <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-700">{successMessage}</div>}
       <ErrorMessage message={voidError || refundError} />
 
-      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-soft">
+      <div className="rounded-2xl border border-brownpos-200/80 bg-white p-5">
         <div className="grid gap-4 border-b border-slate-200 pb-4 text-sm md:grid-cols-2">
           <div className="space-y-1">
             <p>
               <span className="font-semibold">Order:</span> {sale.orderNumber}
+              {sale.queueNumber ? (
+                <span className="ml-2 rounded-full bg-brownpos-50 px-2 py-0.5 text-xs font-bold text-brownpos-800">
+                  Queue {formatQueueNumber(sale.queueNumber)}
+                </span>
+              ) : null}
+            </p>
+            <p>
+              <span className="font-semibold">Order Type:</span> {formatOrderType(sale.orderType)}
+              {sale.tableNumber ? ` · Table ${sale.tableNumber}` : ""}
             </p>
             <p>
               <span className="font-semibold">Date:</span> {formatDateTime(sale.saleDate)}
@@ -161,29 +180,34 @@ function SaleDetailsPage() {
             <p>
               <span className="font-semibold">Cashier:</span> {sale.cashierName || "-"}
             </p>
+            {sale.note && (
+              <p>
+                <span className="font-semibold">Order Note:</span> {sale.note}
+              </p>
+            )}
           </div>
           <div className="space-y-1 md:text-right">
             <p>
-              <span className="font-semibold">Subtotal:</span> {formatCurrency(sale.subtotal)}
+              <span className="font-semibold">Subtotal:</span> {formatCurrency(sale.subtotal, currencyCode)}
             </p>
             <p>
-              <span className="font-semibold">Tax:</span> {formatCurrency(sale.tax)}
+              <span className="font-semibold">Tax:</span> {formatCurrency(sale.tax, currencyCode)}
             </p>
             <p>
-              <span className="font-semibold">Discount:</span> {formatCurrency(sale.discount)}
+              <span className="font-semibold">Discount:</span> {formatCurrency(sale.discount, currencyCode)}
             </p>
             <p>
-              <span className="font-semibold">Total:</span> {formatCurrency(sale.total)}
+              <span className="font-semibold">Total:</span> {formatCurrency(sale.total, currencyCode)}
             </p>
             <p>
-              <span className="font-semibold">Paid Amount:</span> {formatCurrency(sale.paidAmount)}
+              <span className="font-semibold">Paid Amount:</span> {formatCurrency(sale.paidAmount, currencyCode)}
             </p>
             <p>
-              <span className="font-semibold">Change:</span> {formatCurrency(sale.changeAmount)}
+              <span className="font-semibold">Change:</span> {formatCurrency(sale.changeAmount, currencyCode)}
             </p>
             {Number(sale.refundedTotal || 0) > 0 && (
               <p>
-                <span className="font-semibold">Refunded Total:</span> {formatCurrency(sale.refundedTotal)}
+                <span className="font-semibold">Refunded Total:</span> {formatCurrency(sale.refundedTotal, currencyCode)}
               </p>
             )}
           </div>
@@ -206,11 +230,19 @@ function SaleDetailsPage() {
                 <tbody>
                   {(sale.items || []).map((item) => (
                     <tr key={item.id} className="border-t border-slate-100">
-                      <td className="px-3 py-2">{item.productName}</td>
+                      <td className="px-3 py-2">
+                        <p className="font-medium text-slate-800">{item.productName}</p>
+                        {item.modifiersSummary && (
+                          <p className="text-xs font-medium text-brownpos-700">{item.modifiersSummary}</p>
+                        )}
+                        {item.itemNote && (
+                          <p className="text-xs italic text-amber-700">Note: {item.itemNote}</p>
+                        )}
+                      </td>
                       <td className="px-3 py-2 text-right">{item.quantity}</td>
                       <td className="px-3 py-2 text-right">{item.refundedQuantity || 0}</td>
-                      <td className="px-3 py-2 text-right">{formatCurrency(item.price)}</td>
-                      <td className="px-3 py-2 text-right">{formatCurrency(item.lineTotal)}</td>
+                      <td className="px-3 py-2 text-right">{formatCurrency(item.price, currencyCode)}</td>
+                      <td className="px-3 py-2 text-right">{formatCurrency(item.lineTotal, currencyCode)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -240,9 +272,9 @@ function SaleDetailsPage() {
                   {paymentRows.map((payment) => (
                     <tr key={payment.id || `${payment.paymentMethod}-${payment.amount}`} className="border-t border-slate-100">
                       <td className="px-3 py-2">{formatPaymentMethod(payment.paymentMethod)}</td>
-                      <td className="px-3 py-2 text-right">{formatCurrency(payment.amount)}</td>
-                      <td className="px-3 py-2 text-right">{formatCurrency(payment.receivedAmount)}</td>
-                      <td className="px-3 py-2 text-right">{formatCurrency(payment.changeAmount)}</td>
+                      <td className="px-3 py-2 text-right">{formatCurrency(payment.amount, currencyCode)}</td>
+                      <td className="px-3 py-2 text-right">{formatCurrency(payment.receivedAmount, currencyCode)}</td>
+                      <td className="px-3 py-2 text-right">{formatCurrency(payment.changeAmount, currencyCode)}</td>
                       <td className="px-3 py-2">
                         {String(payment.paymentMethod || "").toUpperCase() === "ABA_QR"
                           ? (payment.externalTransactionId ? "Sandbox" : "Manual")
@@ -262,7 +294,7 @@ function SaleDetailsPage() {
                       <td className="px-3 py-2" colSpan={10}>
                         <div className="flex items-center justify-between">
                           <span>{formatPaymentMethod(sale.paymentMethod)}</span>
-                          <span>{formatCurrency(sale.total)}</span>
+                          <span>{formatCurrency(sale.total, currencyCode)}</span>
                         </div>
                       </td>
                     </tr>
@@ -274,7 +306,7 @@ function SaleDetailsPage() {
         </div>
       </div>
 
-      {showReceipt && <Receipt sale={sale} storeSettings={storeSettings} onClose={() => setShowReceipt(false)} />}
+      {showReceipt && <Receipt sale={sale} storeSettings={resolvedStoreSettings} onClose={() => setShowReceipt(false)} />}
       <VoidSaleModal
         isOpen={showVoidModal}
         sale={sale}

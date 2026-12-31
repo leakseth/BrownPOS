@@ -40,7 +40,9 @@ public class JwtService {
 
     public boolean isTokenValid(String token, UserDetails userDetails) {
         final String username = extractUsername(token);
-        return username.equals(userDetails.getUsername()) && !isTokenExpired(token);
+        return userDetails.isEnabled()
+                && username.equals(userDetails.getUsername())
+                && !isTokenExpired(token);
     }
 
     private String buildToken(Map<String, Object> extraClaims, UserDetails userDetails) {

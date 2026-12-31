@@ -9,8 +9,10 @@ import com.brownpos.backend.entity.PaymentStatus;
 import com.brownpos.backend.entity.PaymentTransaction;
 import com.brownpos.backend.entity.PaymentTransactionStatus;
 import com.brownpos.backend.entity.Sale;
+import com.brownpos.backend.entity.SaleStatus;
 import com.brownpos.backend.entity.User;
 import com.brownpos.backend.exception.BadRequestException;
+import com.brownpos.backend.repository.PaymentTransactionRepository;
 import com.brownpos.backend.service.AbaPaymentService;
 import com.brownpos.backend.service.PaymentService;
 import lombok.RequiredArgsConstructor;
@@ -21,14 +23,17 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 @Service
 @RequiredArgsConstructor
 public class PaymentServiceImpl implements PaymentService {
 
     private final AbaPaymentService abaPaymentService;
+    private final PaymentTransactionRepository paymentTransactionRepository;
 
     @Override
     public PaymentMethod resolvePaymentMethod(String value) {
@@ -71,6 +76,7 @@ public class PaymentServiceImpl implements PaymentService {
         BigDecimal totalCashTendered = BigDecimal.ZERO;
         BigDecimal totalNonCashTendered = BigDecimal.ZERO;
         List<PaymentTransaction> cashTransactions = new ArrayList<>();
+        Set<String> seenExternalTransactionIds = new HashSet<>();
 
         for (PaymentRequest paymentRequest : request.getPayments()) {
             PaymentMethod method = resolvePaymentMethod(paymentRequest.getPaymentMethod());
@@ -114,6 +120,15 @@ public class PaymentServiceImpl implements PaymentService {
                 boolean sandboxTransaction = StringUtils.hasText(externalTransactionId);
 
                 if (sandboxTransaction) {
+                    if (!seenExternalTransactionIds.add(externalTransactionId)) {
+                        throw new BadRequestException("Duplicate ABA transaction ID in the same checkout.");
+                    }
+                    if (paymentTransactionRepository.existsByExternalTransactionIdAndSaleStatusNot(
+                            externalTransactionId,
+                            SaleStatus.VOIDED
+                    )) {
+                        throw new BadRequestException("This ABA transaction has already been used for another sale.");
+                    }
                     AbaPaymentStatusResponse verified = abaPaymentService.verifyPaymentForCheckout(externalTransactionId, amount);
                     if (!Boolean.TRUE.equals(verified.getPaid())) {
                         throw new BadRequestException("ABA payment is not completed yet.");
@@ -145,13 +160,11 @@ public class PaymentServiceImpl implements PaymentService {
                 if (paymentStatus == null) {
                     paymentStatus = PaymentStatus.PAID;
                 }
+                if (paymentStatus != PaymentStatus.PAID) {
+                    throw new BadRequestException("Payment status must be PAID to complete checkout.");
+                }
                 if (confirmed == null) {
                     confirmed = Boolean.TRUE;
-                }
-                if (paymentStatus == PaymentStatus.PENDING) {
-                    transactionStatus = PaymentTransactionStatus.PENDING;
-                } else if (paymentStatus == PaymentStatus.FAILED || paymentStatus == PaymentStatus.CANCELLED || paymentStatus == PaymentStatus.EXPIRED) {
-                    transactionStatus = PaymentTransactionStatus.FAILED;
                 }
             }
 

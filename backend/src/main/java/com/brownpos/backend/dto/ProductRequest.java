@@ -40,5 +40,9 @@ public class ProductRequest {
     @NotBlank(message = "SKU or barcode is required.")
     private String sku;
 
+    private String barcode;
+    private String description;
+    private String imageUrl;
+
     private String status;
 }

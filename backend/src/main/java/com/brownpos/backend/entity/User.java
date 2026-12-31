@@ -44,6 +44,9 @@ public class User {
     @Column(nullable = false, length = 255)
     private String password;
 
+    @Column(name = "pin_hash", length = 255)
+    private String pinHash;
+
     @Column(nullable = false)
     @Default
     private Boolean active = true;

@@ -16,12 +16,22 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
 
     Optional<Product> findBySku(String sku);
 
+    Optional<Product> findByBarcode(String barcode);
+
     List<Product> findByStockQuantityLessThanEqual(Integer stockQuantity);
+
+    @Query("""
+            SELECT COUNT(p) FROM Product p
+            WHERE p.status = com.brownpos.backend.entity.StatusType.ACTIVE
+              AND p.stockQuantity <= p.reorderLevel
+            """)
+    long countLowStockProducts();
 
     @Query("""
             SELECT p FROM Product p
             WHERE (:keyword IS NULL OR LOWER(p.name) LIKE LOWER(CONCAT('%', :keyword, '%'))
-                   OR LOWER(p.sku) LIKE LOWER(CONCAT('%', :keyword, '%')))
+                   OR LOWER(p.sku) LIKE LOWER(CONCAT('%', :keyword, '%'))
+                   OR LOWER(COALESCE(p.barcode, '')) LIKE LOWER(CONCAT('%', :keyword, '%')))
               AND (:categoryId IS NULL OR p.category.id = :categoryId)
               AND (:status IS NULL OR p.status = :status)
             """)
